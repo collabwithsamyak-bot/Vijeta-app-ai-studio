@@ -23,10 +23,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.HistoryEdu
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
@@ -39,10 +50,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,14 +63,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.core.Taxonomy
+import com.example.data.local.McqEntity
 import com.example.data.local.SubjectInventory
+import com.example.data.local.TopicSearchRow
 import com.example.data.remote.MistakeRecord
 import com.example.data.remote.QuizAttempt
 import com.example.data.remote.UserProfile
@@ -83,6 +101,13 @@ fun HomeScreen(
     onResumeAttempt: (QuizAttempt) -> Unit,
     onStartMistakeRevision: (MistakeFilter) -> Unit,
     onSubjectClick: (String) -> Unit,
+    onQuickActionPyq: () -> Unit = { onSubjectClick(Taxonomy.SUBJECTS.first().id) },
+    onQuickActionAiNew: () -> Unit = { onSubjectClick(Taxonomy.SUBJECTS.first().id) },
+    onQuickActionFlashcards: () -> Unit = {},
+    onSearchTopics: suspend (String) -> List<TopicSearchRow> = { emptyList() },
+    onSearchMcqs: suspend (String) -> List<McqEntity> = { emptyList() },
+    onOpenTopicFromSearch: (subjectId: String, topicHi: String) -> Unit = { sid, _ -> onSubjectClick(sid) },
+    onPracticeMcqFromSearch: (McqEntity) -> Unit = {},
     onOpenAttemptResult: (QuizAttempt) -> Unit,
     onOpenAdmin: () -> Unit,
     onSignOut: () -> Unit
@@ -90,18 +115,138 @@ fun HomeScreen(
     var selectedMistakeFilter by remember { mutableStateOf(MistakeFilter.ALL) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var showAnalyticsDialog by remember { mutableStateOf(false) }
+    var showSearchDialog by remember { mutableStateOf(false) }
 
     val totalSolved = userProfile?.totalSolved?.toInt() ?: 0
     val totalCorrect = userProfile?.totalCorrect?.toInt() ?: 0
     val accuracyPct = if (totalSolved > 0) (totalCorrect * 100) / totalSolved else 0
     val pendingMistakeCount = mistakes.count { it.status == "WRONG" }
+    val subjectAnalyticsMap = remember(subjectAnalytics) { subjectAnalytics.associateBy { it.subjectId } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("home_lazy_column"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Top Branding + Profile + Compact Stats
+        // 1. Sleek Top Bar: Profile + Brand + Admin (if admin) + Search
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { showProfileDialog = true }
+                            .testTag("profile_button")
+                    ) {
+                        val photo = userProfile?.photoUrl.orEmpty()
+                        if (photo.isNotBlank()) {
+                            AsyncImage(
+                                model = photo,
+                                contentDescription = "अभ्यर्थी प्रोफ़ाइल",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Person,
+                                    contentDescription = "अभ्यर्थी प्रोफ़ाइल",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "VIJETA • राजस्थान GK",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "RPSC एवं RSSB परीक्षा अभ्यास",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isAdmin) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenAdmin)
+                                .testTag("admin_entry_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AdminPanelSettings,
+                                    contentDescription = "एडमिन डैशबोर्ड",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "एडमिन",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { showSearchDialog = true }
+                            .testTag("home_search_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = "टॉपिक व प्रश्न खोजें",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Compact Single-Line User Stats Card
         item {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -109,164 +254,124 @@ fun HomeScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactStatBlock(
+                        label = "हल किए प्रश्न",
+                        value = totalSolved.toString(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactStatBlock(
+                        label = "सटीकता",
+                        value = "$accuracyPct%",
+                        valueColor = if (accuracyPct >= 70) VijetaSuccess else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    CompactStatBlock(
+                        label = "सुधारे गए",
+                        value = "${revisionProgress.mistakeCorrectedCount}/${revisionProgress.totalMistakesTracked}",
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    TextButton(
+                        onClick = { showAnalyticsDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("open_analytics_button")
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "विजेता (VIJETA)",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "कम समय में बेहतर तैयारी।",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (isAdmin) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onOpenAdmin)
-                                        .testTag("admin_entry_chip")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.AdminPanelSettings,
-                                            contentDescription = "एडमिन डैशबोर्ड",
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "एडमिन",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .clickable { showProfileDialog = true }
-                                    .testTag("profile_button")
-                            ) {
-                                val photo = userProfile?.photoUrl.orEmpty()
-                                if (photo.isNotBlank()) {
-                                    AsyncImage(
-                                        model = photo,
-                                        contentDescription = "उपयोगकर्ता प्रोफ़ाइल",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Person,
-                                            contentDescription = "उपयोगकर्ता प्रोफ़ाइल",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    Spacer(Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompactStatBlock(
-                            label = "हल किए गए प्रश्न",
-                            value = totalSolved.toString(),
-                            modifier = Modifier.weight(1f)
+                        Icon(
+                            imageVector = Icons.Filled.Analytics,
+                            contentDescription = "विश्लेषण",
+                            modifier = Modifier.size(18.dp)
                         )
-                        CompactStatBlock(
-                            label = "सटीकता (Accuracy)",
-                            value = "$accuracyPct%",
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactStatBlock(
-                            label = "पुनरावृत्ति सुधार",
-                            value = "${revisionProgress.mistakeCorrectedCount}/${revisionProgress.totalMistakesTracked}",
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = { showAnalyticsDialog = true },
-                            modifier = Modifier.testTag("open_analytics_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Analytics,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("विश्लेषण")
-                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text("विश्लेषण", maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
 
-        // 2. Continue Last Test (if unfinished)
+        // 3. Horizontal Circular Quick-Action Icons
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                QuickActionCircle(
+                    label = "PYQ प्रश्न",
+                    icon = Icons.Filled.Quiz,
+                    tint = MaterialTheme.colorScheme.primary,
+                    tag = "quick_action_pyq",
+                    onClick = onQuickActionPyq,
+                    modifier = Modifier.weight(1f)
+                )
+                QuickActionCircle(
+                    label = "गलत दोहराएं",
+                    icon = Icons.Filled.Refresh,
+                    tint = VijetaTertiary,
+                    tag = "quick_action_mistakes",
+                    onClick = { onStartMistakeRevision(selectedMistakeFilter) },
+                    modifier = Modifier.weight(1f)
+                )
+                QuickActionCircle(
+                    label = "AI नए टेस्ट",
+                    icon = Icons.Filled.AutoAwesome,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    tag = "quick_action_ai_new",
+                    onClick = onQuickActionAiNew,
+                    modifier = Modifier.weight(1f)
+                )
+                QuickActionCircle(
+                    label = "फ्लैशकार्ड्स",
+                    icon = Icons.Filled.Style,
+                    tint = VijetaSuccess,
+                    tag = "quick_action_flashcards",
+                    onClick = onQuickActionFlashcards,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 4. Compact Continue Last Test Card (if unfinished)
         if (unfinishedAttempt != null) {
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "अपना पिछला टेस्ट जारी रखें",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "पिछला टेस्ट जारी रखें",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(2.dp))
                             val subTitle = Taxonomy.getSubjectTitleHi(unfinishedAttempt.subjectId)
                             Text(
                                 text = "$subTitle • ${unfinishedAttempt.topicHi}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "उत्तरित: ${unfinishedAttempt.answers.size}/${unfinishedAttempt.questionIds.size} • शेष समय: ${unfinishedAttempt.remainingSeconds / 60} मि.",
+                                text = "उत्तरित: ${unfinishedAttempt.answers.size}/${unfinishedAttempt.questionIds.size} • शेष: ${unfinishedAttempt.remainingSeconds / 60} मि.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                         }
                         Spacer(Modifier.width(12.dp))
@@ -277,22 +382,22 @@ fun HomeScreen(
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("जारी रखें")
+                            Text("जारी रखें", maxLines = 1, softWrap = false)
                         }
                     }
                 }
             }
         }
 
-        // 3. Mistake Revision Quick Launch
+        // 5. Mistake Revision Quick Launch
         item {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -300,15 +405,16 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "गलत प्रश्न दोहराएं",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "गलत प्रश्न दोहराएं (Revise Mistakes)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = if (pendingMistakeCount > 0) {
-                                    "पुनरावलोकन हेतु $pendingMistakeCount गलत प्रश्न संकलित हैं"
+                                    "पुनरावलोकन हेतु $pendingMistakeCount गलत प्रश्न उपलब्ध हैं"
                                 } else {
-                                    "अभ्यास के दौरान गलत हुए प्रश्न यहाँ स्वतः जुड़ेंगे"
+                                    "अभ्यास में गलत हुए प्रश्न यहाँ स्वतः जुड़ेंगे"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -322,6 +428,8 @@ fun HomeScreen(
                                 text = "$pendingMistakeCount गलत",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = VijetaTertiary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -337,7 +445,7 @@ fun HomeScreen(
                             FilterChip(
                                 selected = selectedMistakeFilter == filter,
                                 onClick = { selectedMistakeFilter = filter },
-                                label = { Text(filter.labelHi, style = MaterialTheme.typography.labelMedium) }
+                                label = { Text(filter.labelHi, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                             )
                         }
                     }
@@ -354,17 +462,18 @@ fun HomeScreen(
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("${selectedMistakeFilter.labelHi} का अभ्यास शुरू करें")
+                        Text("${selectedMistakeFilter.labelHi} का अभ्यास शुरू करें", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
 
-        // 4. Six Subjects 2-column Grid with live DB counts
+        // 6. Clean 2-Column Grid of the 6 Static GK Subjects (NO raw content counts!)
         item {
             Text(
-                text = "राजस्थान GK विषय (6 प्रमुख खंड)",
+                text = "राजस्थान GK विषय",
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
         }
@@ -376,8 +485,9 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 rowItems.forEach { subject ->
-                    SubjectInventoryCard(
+                    SubjectTileCard(
                         subject = subject,
+                        analytics = subjectAnalyticsMap[subject.subjectId],
                         onClick = { onSubjectClick(subject.subjectId) },
                         modifier = Modifier.weight(1f)
                     )
@@ -388,7 +498,7 @@ fun HomeScreen(
             }
         }
 
-        // 5. Recent Test History
+        // 7. Recent Test History (User's own attempts only)
         if (completedAttempts.isNotEmpty()) {
             item {
                 Row(
@@ -399,6 +509,7 @@ fun HomeScreen(
                     Text(
                         text = "हालिया परीक्षा परिणाम",
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Icon(
@@ -437,7 +548,8 @@ fun HomeScreen(
                             Text(
                                 text = "सही: ${attempt.correctCount} • गलत: ${attempt.incorrectCount} • छोड़े: ${attempt.skippedCount}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                         }
                         Surface(
@@ -455,6 +567,22 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (showSearchDialog) {
+        PracticeSearchDialog(
+            onSearchTopics = onSearchTopics,
+            onSearchMcqs = onSearchMcqs,
+            onDismiss = { showSearchDialog = false },
+            onSelectTopic = { sid, topicHi ->
+                showSearchDialog = false
+                onOpenTopicFromSearch(sid, topicHi)
+            },
+            onSelectMcq = { mcq ->
+                showSearchDialog = false
+                onPracticeMcqFromSearch(mcq)
+            }
+        )
     }
 
     if (showProfileDialog) {
@@ -594,35 +722,97 @@ fun HomeScreen(
 private fun CompactStatBlock(
     label: String,
     value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier) {
+    Column(modifier = modifier.padding(end = 6.dp)) {
         Text(
             text = value,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = valueColor,
+            maxLines = 1,
+            softWrap = false
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun SubjectInventoryCard(
-    subject: SubjectInventory,
+private fun QuickActionCircle(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    tag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 2.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.size(52.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SubjectTileCard(
+    subject: SubjectInventory,
+    analytics: SubjectAnalytics?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val icon = when (subject.subjectId) {
+        "itihas" -> Icons.Filled.HistoryEdu
+        "bhugol" -> Icons.Filled.Terrain
+        "kala_sanskriti" -> Icons.Filled.Palette
+        "rajvyavastha" -> Icons.Filled.AccountBalance
+        "arthvyavastha" -> Icons.Filled.TrendingUp
+        else -> Icons.Filled.Public
+    }
+    val hasAttempt = analytics != null && analytics.attempted > 0
+
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("subject_card_${subject.subjectId}")
     ) {
@@ -633,14 +823,22 @@ private fun SubjectInventoryCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = subject.shortTitleHi,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f)
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = null,
@@ -648,6 +846,16 @@ private fun SubjectInventoryCard(
                     modifier = Modifier.size(16.dp)
                 )
             }
+
+            Text(
+                text = subject.shortTitleHi,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
             Text(
                 text = subject.subtitleHi,
                 style = MaterialTheme.typography.bodySmall,
@@ -655,23 +863,145 @@ private fun SubjectInventoryCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                CountLine("नोट्स", subject.notesCount)
-                CountLine("फ्लैशकार्ड", subject.flashcardsCount)
-                CountLine("MCQ", subject.mcqsCount)
-            }
+
+            Text(
+                text = if (hasAttempt) {
+                    "सटीकता: ${analytics!!.accuracyPct}%"
+                } else {
+                    "अभ्यास शुरू करें"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = if (hasAttempt) VijetaSuccess else MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
         }
     }
 }
 
 @Composable
-private fun CountLine(label: String, count: Int) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("$count", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+private fun PracticeSearchDialog(
+    onSearchTopics: suspend (String) -> List<TopicSearchRow>,
+    onSearchMcqs: suspend (String) -> List<McqEntity>,
+    onDismiss: () -> Unit,
+    onSelectTopic: (subjectId: String, topicHi: String) -> Unit,
+    onSelectMcq: (McqEntity) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var topicResults by remember { mutableStateOf<List<TopicSearchRow>>(emptyList()) }
+    var mcqResults by remember { mutableStateOf<List<McqEntity>>(emptyList()) }
+
+    LaunchedEffect(query) {
+        if (query.trim().length >= 2) {
+            topicResults = onSearchTopics(query)
+            mcqResults = onSearchMcqs(query)
+        } else {
+            topicResults = emptyList()
+            mcqResults = emptyList()
+        }
     }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("टॉपिक व अभ्यास प्रश्न खोजें") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("जैसे कालीबंगा, अरावली, मेवाड़...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "साफ करें")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("home_search_input")
+                )
+
+                LazyColumn(
+                    modifier = Modifier.height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (query.trim().length < 2) {
+                        item {
+                            Text(
+                                text = "खोजने के लिए कम से कम 2 अक्षर लिखें।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (topicResults.isEmpty() && mcqResults.isEmpty()) {
+                        item {
+                            Text(
+                                text = "कोई मिलता हुआ टॉपिक या प्रश्न नहीं मिला।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        if (topicResults.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "प्रकरण (Topics)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            items(topicResults) { t ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onSelectTopic(t.subjectId, t.topicHi) }
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(t.topicHi, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(Taxonomy.getSubjectTitleHi(t.subjectId), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (mcqResults.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "अभ्यास प्रश्न",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            items(mcqResults.take(12), key = { it.id }) { m ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onSelectMcq(m) }
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(m.questionHi, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("${Taxonomy.getSubjectTitleHi(m.subjectId)} • ${m.topicHi}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("बंद करें") }
+        }
+    )
 }

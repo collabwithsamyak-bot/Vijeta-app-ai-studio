@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ImportJobEntity::class,
         ImportBatchEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class VijetaDatabase : RoomDatabase() {
@@ -62,6 +62,15 @@ abstract class VijetaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE mcqs ADD COLUMN option0En TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcqs ADD COLUMN option1En TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcqs ADD COLUMN option2En TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE mcqs ADD COLUMN option3En TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VijetaDatabase? = null
 
@@ -72,7 +81,7 @@ abstract class VijetaDatabase : RoomDatabase() {
                     VijetaDatabase::class.java,
                     "vijeta_gk.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

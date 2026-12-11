@@ -3,11 +3,11 @@ package com.example.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val VijetaLightColorScheme = lightColorScheme(
+private val VijetaDarkColorScheme = darkColorScheme(
     primary = VijetaPrimary,
     onPrimary = VijetaOnPrimary,
     primaryContainer = VijetaPrimaryContainer,
@@ -27,12 +27,15 @@ private val VijetaLightColorScheme = lightColorScheme(
     surfaceVariant = VijetaSurfaceVariant,
     onSurfaceVariant = VijetaOnSurfaceVariant,
     surfaceContainerLowest = VijetaBackground,
-    surfaceContainerLow = VijetaSurfaceVariant,
+    surfaceContainerLow = VijetaSurface,
     surfaceContainer = VijetaSurfaceContainer,
+    surfaceContainerHigh = VijetaSurfaceVariant,
     outline = VijetaOutline,
     outlineVariant = VijetaOutlineVariant,
     error = VijetaError,
-    errorContainer = VijetaErrorContainer
+    onError = VijetaOnPrimary,
+    errorContainer = VijetaErrorContainer,
+    onErrorContainer = VijetaOnSurface
 )
 
 private val VijetaShapes = Shapes(
@@ -48,7 +51,7 @@ fun VijetaTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = VijetaLightColorScheme,
+        colorScheme = VijetaDarkColorScheme,
         typography = VijetaTypography,
         shapes = VijetaShapes,
         content = content

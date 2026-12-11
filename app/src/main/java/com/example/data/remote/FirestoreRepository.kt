@@ -580,6 +580,40 @@ class FirestoreRepository(
         }
     }
 
+    suspend fun submitQuestionReport(
+        mcqId: String,
+        subjectId: String,
+        topicHi: String,
+        reason: String,
+        details: String
+    ): Result<Unit> {
+        val firestore = db ?: return Result.success(Unit)
+        val uid = auth?.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in required"))
+        val reportId = "rep_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val path = "question_reports/$reportId"
+        return try {
+            firestore.document(path).set(
+                mapOf(
+                    "userId" to uid,
+                    "mcqId" to mcqId.take(120),
+                    "subjectId" to (Taxonomy.normalizeSubjectId(subjectId) ?: "samanya_gyan"),
+                    "topicHi" to topicHi.take(190).ifBlank { "सामान्य" },
+                    "reason" to reason.take(150).ifBlank { "त्रुटि रिपोर्ट" },
+                    "details" to details.take(950),
+                    "status" to "OPEN",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Admin & AI Exam Brain Operations ---
 
     fun observeAiExamJobs(): Flow<List<AiExamJob>> = flow {

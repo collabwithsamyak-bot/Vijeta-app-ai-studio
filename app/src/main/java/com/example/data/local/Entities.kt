@@ -75,9 +75,16 @@ data class McqEntity(
     val difficulty: String = "मध्यम",
     val blueprintId: String = "",
     val stemHash: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val option0En: String = "",
+    val option1En: String = "",
+    val option2En: String = "",
+    val option3En: String = ""
 ) {
     fun optionsList(): List<String> = listOf(option0Hi, option1Hi, option2Hi, option3Hi)
+    fun optionsEnList(): List<String> = listOf(option0En, option1En, option2En, option3En)
+    fun hasEnglishContent(): Boolean =
+        questionEn.isNotBlank() && optionsEnList().all { it.isNotBlank() }
 }
 
 @Entity(tableName = "import_jobs")

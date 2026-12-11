@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -147,7 +148,7 @@ internal fun FlashcardDeckContent(
             }
         }
 
-        // Due/All filter + Progress counter + Shuffle
+        // Due/All filter + User Card Position (no raw DB total count) + Crisp Single-Line Shuffle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -157,12 +158,15 @@ internal fun FlashcardDeckContent(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    text = if (cards.isEmpty()) "0 / 0" else "${safeIndex + 1} / ${cards.size}",
+                    text = if (cards.isEmpty()) "प्रतीक्षा में" else "कार्ड ${safeIndex + 1}",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 FilterChip(
                     selected = dueOnly,
@@ -171,10 +175,18 @@ internal fun FlashcardDeckContent(
                         currentIndex = 0
                         isFlipped = false
                     },
-                    label = { Text("दोहराने योग्य • याद: $masteredInView") },
+                    label = {
+                        Text(
+                            text = if (dueOnly) "केवल शेष • याद: $masteredInView" else "याद: $masteredInView",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
                     modifier = Modifier.testTag("flashcard_due_filter")
                 )
             }
+
+            Spacer(Modifier.width(8.dp))
 
             OutlinedButton(
                 onClick = {
@@ -183,11 +195,17 @@ internal fun FlashcardDeckContent(
                     isFlipped = false
                 },
                 shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("flashcard_shuffle_button")
             ) {
                 Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("शफ़ल करें", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = "शफ़ल करें",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
 

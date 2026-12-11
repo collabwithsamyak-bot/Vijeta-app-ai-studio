@@ -371,7 +371,11 @@ class BulkImportEngine(
                                                 examSource = obj.optStr("examSource"),
                                                 difficulty = obj.optStr("difficulty").ifBlank { "मध्यम" },
                                                 blueprintId = obj.optStr("blueprintId"),
-                                                stemHash = stemHash
+                                                stemHash = stemHash,
+                                                option0En = optsEn.getOrElse(0) { "" },
+                                                option1En = optsEn.getOrElse(1) { "" },
+                                                option2En = optsEn.getOrElse(2) { "" },
+                                                option3En = optsEn.getOrElse(3) { "" }
                                             )
                                             mcqChunk.add(entity)
                                             if (sampleMcqs.size < 10) sampleMcqs.add(entity)
@@ -904,7 +908,11 @@ class BulkImportEngine(
                         examSource = obj.optStr("examSource"),
                         difficulty = obj.optStr("difficulty").ifBlank { "मध्यम" },
                         blueprintId = obj.optStr("blueprintId"),
-                        stemHash = obj.optStr("stemHash")
+                        stemHash = obj.optStr("stemHash"),
+                        option0En = obj.optStr("option0En"),
+                        option1En = obj.optStr("option1En"),
+                        option2En = obj.optStr("option2En"),
+                        option3En = obj.optStr("option3En")
                     )
                 )
             }

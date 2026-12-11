@@ -107,4 +107,47 @@ object Taxonomy {
             java.net.URLDecoder.decode(encoded, Charsets.UTF_8.name())
         }.getOrElse { encoded }
     }
+
+    private val CROSS_REFERENCE_MARKERS = listOf(
+        "उपर्युक्त प्रश्न",
+        "ऊपर देखें",
+        "ऊपर देखिये",
+        "इसी पुस्तक",
+        "अग्रलिखित सारणी",
+        "उपर्युक्त सारणी",
+        "सारणी में देखें",
+        "पृष्ठ ",
+        "पृष्ठ-",
+        "पृ. ",
+        "नीचे देखें",
+        "पिछले प्रश्न",
+        "पूर्व प्रश्न",
+        "उत्तर कुंजी के अनुसार सही विकल्प"
+    )
+
+    fun needsExplanationEnrichment(explanation: String?): Boolean {
+        val clean = explanation?.trim().orEmpty()
+        if (clean.length < 20) return true
+        val lower = clean.lowercase()
+        if (CROSS_REFERENCE_MARKERS.any { lower.contains(it.lowercase()) }) return true
+        if (clean.endsWith("देखें।") && clean.length < 65) return true
+        return false
+    }
+
+    private val HINDI_STOPWORDS = setOf(
+        "राजस्थान", "निम्नलिखित", "निम्न", "में", "से", "का", "की", "के", "को", "है", "हैं", "था", "थे",
+        "कौन", "कौनसा", "कौनसी", "कौनसे", "क्या", "कब", "कहाँ", "किस", "किसने", "किसे", "किसको",
+        "और", "तथा", "एवं", "या", "पर", "एक", "दो", "तीन", "चार", "सही", "गलत", "नहीं", "स्थित",
+        "जिला", "जिले", "राज्य", "नाम", "प्रमुख", "संबंधित", "अनुसार", "दिए", "गए", "युग्म", "सुमेलित",
+        "कथन", "कारण", "कीजिए", "बताइए", "वर्ष", "ई.", "नहीं", "वाला", "वाली", "वाले", "हुआ", "हुई"
+    )
+
+    fun extractSearchKeywords(vararg texts: String, maxKeywords: Int = 5): List<String> {
+        return texts
+            .flatMap { it.split(Regex("[\\s\\p{Punct}।,?!:;\"'()\\[\\]{}\\-–—/]+")) }
+            .map { it.trim() }
+            .filter { it.length >= 3 && it.lowercase() !in HINDI_STOPWORDS }
+            .distinct()
+            .take(maxKeywords)
+    }
 }

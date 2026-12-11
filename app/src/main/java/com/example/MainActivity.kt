@@ -2,6 +2,7 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
@@ -18,18 +19,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Style
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Style
@@ -83,9 +81,9 @@ import com.example.ui.auth.signOut
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.FlashcardScreen
 import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.PracticeScreen
 import com.example.ui.screens.QuizAndResultHost
+import com.example.ui.screens.QuizIntroScreen
 import com.example.ui.theme.VijetaError
 import com.example.ui.theme.VijetaErrorContainer
 import com.example.ui.theme.VijetaTheme
@@ -107,7 +105,6 @@ enum class MainTab(
 ) {
     HOME("home", "होम", Icons.Filled.Home, Icons.Outlined.Home),
     PRACTICE("practice", "अभ्यास", Icons.Filled.Quiz, Icons.Outlined.Quiz),
-    NOTES("notes", "नोट्स", Icons.Filled.Description, Icons.Outlined.Description),
     CARDS("cards", "कार्ड्स", Icons.Filled.Style, Icons.Outlined.Style)
 }
 
@@ -115,7 +112,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#1C1F24")),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#252930"))
+        )
         setContent {
             VijetaTheme {
                 VijetaRoot()
@@ -255,12 +255,15 @@ private fun AuthenticatedVijetaShell(
     val subjectAnalytics by vijetaViewModel.subjectAnalytics.collectAsStateWithLifecycle()
     val topicAnalytics by vijetaViewModel.topicAnalytics.collectAsStateWithLifecycle()
     val revisionProgress by vijetaViewModel.revisionProgress.collectAsStateWithLifecycle()
+    val quizIntro by vijetaViewModel.quizIntro.collectAsStateWithLifecycle()
     val activeQuiz by vijetaViewModel.activeQuiz.collectAsStateWithLifecycle()
     val toastMessage by vijetaViewModel.toastMessage.collectAsStateWithLifecycle()
     val errorBanner by vijetaViewModel.errorBanner.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var practiceInitialSubjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var practiceInitialAiOnly by rememberSaveable { mutableStateOf(false) }
+    var practiceInitialTopicHi by rememberSaveable { mutableStateOf<String?>(null) }
     var showAdmin by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -326,10 +329,33 @@ private fun AuthenticatedVijetaShell(
                 onGoToQuestion = { idx -> vijetaViewModel.goToQuestion(idx) },
                 onSaveAndNext = { vijetaViewModel.saveAndNext() },
                 onSubmitQuiz = { vijetaViewModel.submitActiveQuiz() },
+                onToggleLanguage = { vijetaViewModel.toggleQuizLanguage() },
+                onReportQuestion = { mcq, reason, details ->
+                    vijetaViewModel.reportQuestion(mcq, reason, details)
+                },
                 onToggleBookmark = { type, id, sid, topic, preview ->
                     vijetaViewModel.toggleBookmark(type, id, sid, topic, preview)
                 },
                 onExit = { vijetaViewModel.closeQuizSession() }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(16.dp)
+            )
+        }
+        return
+    }
+
+    // Pre-Test Intro Screen Overlay
+    if (quizIntro != null) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            QuizIntroScreen(
+                introState = quizIntro!!,
+                onStartQuiz = { vijetaViewModel.confirmStartIntroQuiz() },
+                onBack = { vijetaViewModel.dismissQuizIntro() }
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -362,7 +388,13 @@ private fun AuthenticatedVijetaShell(
                                 val selected = selectedTab == tab
                                 NavigationBarItem(
                                     selected = selected,
-                                    onClick = { selectedTab = tab },
+                                    onClick = {
+                                        if (tab == MainTab.PRACTICE && selectedTab != MainTab.PRACTICE) {
+                                            practiceInitialAiOnly = false
+                                            practiceInitialTopicHi = null
+                                        }
+                                        selectedTab = tab
+                                    },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -399,7 +431,13 @@ private fun AuthenticatedVijetaShell(
                             val selected = selectedTab == tab
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { selectedTab = tab },
+                                onClick = {
+                                    if (tab == MainTab.PRACTICE && selectedTab != MainTab.PRACTICE) {
+                                        practiceInitialAiOnly = false
+                                        practiceInitialTopicHi = null
+                                    }
+                                    selectedTab = tab
+                                },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -451,7 +489,7 @@ private fun AuthenticatedVijetaShell(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "ऑफ़लाइन डेमो मोड: क्लाउड सिंक के लिए google-services.json जोड़ें। सभी स्थानीय नोट्स, कार्ड्स और अभ्यास सेट सक्रिय हैं।",
+                                        text = "ऑफ़लाइन डेमो मोड: क्लाउड सिंक के लिए google-services.json जोड़ें। सभी स्थानीय अभ्यास सेट और फ्लैशकार्ड्स सक्रिय हैं।",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.weight(1f)
@@ -528,7 +566,35 @@ private fun AuthenticatedVijetaShell(
                                 onStartMistakeRevision = { filter -> vijetaViewModel.startMistakeRevisionQuiz(filter) },
                                 onSubjectClick = { subjectId ->
                                     practiceInitialSubjectId = subjectId
+                                    practiceInitialAiOnly = false
+                                    practiceInitialTopicHi = null
                                     selectedTab = MainTab.PRACTICE
+                                },
+                                onQuickActionPyq = {
+                                    practiceInitialSubjectId = "itihas"
+                                    practiceInitialAiOnly = false
+                                    practiceInitialTopicHi = null
+                                    selectedTab = MainTab.PRACTICE
+                                },
+                                onQuickActionAiNew = {
+                                    practiceInitialSubjectId = "itihas"
+                                    practiceInitialAiOnly = true
+                                    practiceInitialTopicHi = null
+                                    selectedTab = MainTab.PRACTICE
+                                },
+                                onQuickActionFlashcards = {
+                                    selectedTab = MainTab.CARDS
+                                },
+                                onSearchTopics = { q -> vijetaViewModel.searchPracticeTopics(q) },
+                                onSearchMcqs = { q -> vijetaViewModel.searchPracticeMcqs(q) },
+                                onOpenTopicFromSearch = { sid, topicHi ->
+                                    practiceInitialSubjectId = sid
+                                    practiceInitialAiOnly = false
+                                    practiceInitialTopicHi = topicHi
+                                    selectedTab = MainTab.PRACTICE
+                                },
+                                onPracticeMcqFromSearch = { mcq ->
+                                    vijetaViewModel.startSearchQuestionPractice(mcq)
                                 },
                                 onOpenAttemptResult = { attempt -> vijetaViewModel.openCompletedResult(attempt) },
                                 onOpenAdmin = { showAdmin = true },
@@ -536,9 +602,10 @@ private fun AuthenticatedVijetaShell(
                             )
                             MainTab.PRACTICE -> PracticeScreen(
                                 viewModel = vijetaViewModel,
-                                initialSubjectId = practiceInitialSubjectId
+                                initialSubjectId = practiceInitialSubjectId,
+                                initialAiOnly = practiceInitialAiOnly,
+                                initialTopicHi = practiceInitialTopicHi
                             )
-                            MainTab.NOTES -> NotesScreen(viewModel = vijetaViewModel)
                             MainTab.CARDS -> FlashcardScreen(viewModel = vijetaViewModel)
                         }
                     }

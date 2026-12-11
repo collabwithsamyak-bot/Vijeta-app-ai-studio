@@ -10,11 +10,13 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.FeatureFlags
 import com.example.core.Taxonomy
+import com.example.data.ai.AiExamBrainRepository
 import com.example.data.local.ContentRepository
 import com.example.data.local.FlashcardEntity
 import com.example.data.local.ImportType
@@ -30,11 +32,12 @@ import com.example.data.remote.QuizAttempt
 import com.example.data.remote.UserProfile
 import com.example.ui.screens.FlashcardDeckContent
 import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.NoteReaderScreen
 import com.example.ui.screens.QuizAndResultHost
+import com.example.ui.screens.QuizIntroScreen
 import com.example.ui.screens.TopicSetsScreen
 import com.example.ui.theme.VijetaTheme
 import com.example.ui.viewmodel.ActiveQuizUiState
+import com.example.ui.viewmodel.QuizIntroUiState
 import com.example.ui.viewmodel.RevisionProgress
 import com.example.ui.viewmodel.SubjectAnalytics
 import com.example.ui.viewmodel.TopicAnalytics
@@ -242,22 +245,24 @@ class VijetaUserFlowsTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("सेट 1 — 25 प्रश्न").assertIsDisplayed()
-        composeRule.onNodeWithText("सेट 2 — 25 प्रश्न").assertIsDisplayed()
-        composeRule.onNodeWithText("सेट 3 — 5 प्रश्न").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 1").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 2").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 3").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("सेट 1 — 25 प्रश्न").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("कुल प्रश्न: 55").fetchSemanticsNodes().isEmpty())
 
         // Filter to Attempted only -> shows Set 1 only
         composeRule.onNodeWithTag("set_filter_ATTEMPTED").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("सेट 1 — 25 प्रश्न").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 1").assertIsDisplayed()
         composeRule.onNodeWithTag("start_set_0").performClick()
         assertEquals(0, launchedSet)
 
         // Filter to Unattempted -> shows Set 2 & Set 3
         composeRule.onNodeWithTag("set_filter_UNATTEMPTED").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("सेट 2 — 25 प्रश्न").assertIsDisplayed()
-        composeRule.onNodeWithText("सेट 3 — 5 प्रश्न").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 2").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 3").assertIsDisplayed()
     }
 
     @Test
@@ -297,8 +302,19 @@ class VijetaUserFlowsTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Q1. राजस्थान का राज्य पक्षी कौन-सा है?").assertIsDisplayed()
-        composeRule.onNodeWithTag("quiz_option_1").performClick()
+        composeRule.onNodeWithText("SUBMIT").assertIsDisplayed()
+        composeRule.onNodeWithTag("quiz_lang_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("strip_q_2").assertIsDisplayed()
+        composeRule.onNodeWithTag("quiz_option_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals("q1" to 1, selectedOptRecorded)
+
+        // Report Question modal opens
+        composeRule.onNodeWithTag("quiz_report_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Report Question!").assertIsDisplayed()
+        composeRule.onNodeWithText("रद्द करें").performClick()
+        composeRule.waitForIdle()
 
         // Open palette and verify Answered, Marked, Visited-Unanswered, and Unvisited legend items
         composeRule.onNodeWithTag("quiz_palette_button").performClick()
@@ -312,8 +328,8 @@ class VijetaUserFlowsTest {
     @Test
     fun instantResultsUi_showsScoreBreakdownWeakTopicsAndExplanationFilters() {
         val sampleMcqs = listOf(
-            McqEntity("q1", "सही उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 0, "व्याख्या 1", "itihas", "मेवाड़"),
-            McqEntity("q2", "गलत उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 1, "व्याख्या 2", "bhugol", "नदियाँ")
+            McqEntity("q1", "सही उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 0, "मेवाड़ के इतिहास का यह तथ्य परीक्षाओं में पूछा जाता है।", "itihas", "मेवाड़"),
+            McqEntity("q2", "गलत उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 1, "बनास व चम्बल राजस्थान की प्रमुख नदियाँ हैं।", "bhugol", "नदियाँ")
         )
         val completed = QuizAttempt(
             id = "att_done",
@@ -369,53 +385,13 @@ class VijetaUserFlowsTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("1. गलत उत्तर वाला प्रश्न?"))
         composeRule.onNodeWithText("1. गलत उत्तर वाला प्रश्न?").assertIsDisplayed()
-        composeRule.onNodeWithText("व्याख्या: व्याख्या 2").assertIsDisplayed()
+        composeRule.onNodeWithText("व्याख्या: बनास व चम्बल राजस्थान की प्रमुख नदियाँ हैं।").assertIsDisplayed()
 
         composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasTestTag("solution_filter_SAVED"))
         composeRule.onNodeWithTag("solution_filter_SAVED").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("1. सही उत्तर वाला प्रश्न?"))
         composeRule.onNodeWithText("1. सही उत्तर वाला प्रश्न?").assertIsDisplayed()
-    }
-
-    @Test
-    fun notesReaderUi_displaysExamUpdateBadgeFontControlsAndBookmark() {
-        val note = NoteEntity(
-            id = "n_exam_1",
-            titleHi = "कालीबंगा उत्खनन तथ्य",
-            contentHi = "कालीबंगा हनुमानगढ़ जिले में घग्घर नदी के किनारे स्थित है।",
-            subjectId = "itihas",
-            topicHi = "प्राचीन सभ्यताएँ",
-            isAutoAddedFromExam = true,
-            examSource = "RAS Pre 2024"
-        )
-        var fontDeltaCalls = 0
-        var bookmarkToggled = false
-
-        composeRule.setContent {
-            VijetaTheme {
-                NoteReaderScreen(
-                    note = note,
-                    fontSizeSp = 17f,
-                    isBookmarked = false,
-                    onDecreaseFont = { fontDeltaCalls-- },
-                    onIncreaseFont = { fontDeltaCalls++ },
-                    onToggleBookmark = { bookmarkToggled = true },
-                    onBack = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText("नया परीक्षा तथ्य").assertIsDisplayed()
-        composeRule.onNodeWithText("कालीबंगा उत्खनन तथ्य").assertIsDisplayed()
-        composeRule.onNodeWithText("स्रोत परीक्षा: RAS Pre 2024").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("font_increase_button").performClick()
-        composeRule.onNodeWithTag("font_decrease_button").performClick()
-        composeRule.onNodeWithTag("note_bookmark_button").performClick()
-        assertEquals(0, fontDeltaCalls)
-        assertTrue(bookmarkToggled)
     }
 
     @Test
@@ -442,7 +418,10 @@ class VijetaUserFlowsTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("कार्ड 1").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("1 / 2").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("flashcard_shuffle_button").assertIsDisplayed()
+        composeRule.onNodeWithText("शफ़ल करें").assertIsDisplayed()
         composeRule.onNodeWithText("राजस्थान दिवस कब मनाया जाता है?").assertIsDisplayed()
 
         // Flip 3D card and verify back content
@@ -455,19 +434,20 @@ class VijetaUserFlowsTest {
         composeRule.onNodeWithTag("flashcard_again_button").performClick()
         composeRule.waitForIdle()
         assertEquals("fc1" to false, lastReviewRecorded)
-        composeRule.onNodeWithText("2 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("कार्ड 2").assertIsDisplayed()
 
         // Go back to card 1 & Got It
         composeRule.onNodeWithTag("flashcard_prev_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("कार्ड 1").assertIsDisplayed()
         composeRule.onNodeWithTag("flashcard_mastered_button").performClick()
         assertEquals("fc1" to true, lastReviewRecorded)
 
         // Filter Due only -> fc2 is future mastered, so only fc1 remains
         composeRule.onNodeWithTag("flashcard_due_filter").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("1 / 1").assertIsDisplayed()
+        composeRule.onNodeWithText("कार्ड 1").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("1 / 1").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -522,6 +502,15 @@ class VijetaUserFlowsTest {
         composeRule.onNodeWithText("80%").assertIsDisplayed()
         composeRule.onNodeWithText("3/5").assertIsDisplayed()
         composeRule.onNodeWithTag("resume_last_test_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_search_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_action_pyq").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_action_ai_new").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_action_flashcards").assertIsDisplayed()
+
+        // Raw DB inventory counts must never appear on student Home cards
+        assertTrue(composeRule.onAllNodesWithText("नोट्स 100", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("फ्लैशकार्ड 150", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("MCQ 500", substring = true).fetchSemanticsNodes().isEmpty())
 
         // Scroll Home LazyColumn to verify 6-subject grid renders cleanly
         composeRule.onNodeWithTag("home_lazy_column")
@@ -538,5 +527,76 @@ class VijetaUserFlowsTest {
             .performScrollToNode(hasText("पुनरावृत्ति प्रगति (Revision Progress)"))
         composeRule.onNodeWithText("गलत प्रश्न सुधारे गए: 3 / 5 (60%)").assertIsDisplayed()
         composeRule.onNodeWithText("फ्लैशकार्ड याद हुए: 12 • दोहराना शेष: 4").assertIsDisplayed()
+    }
+
+    @Test
+    fun explanationEnrichment_detectsCrossReferences_andBuildsNoteGroundedExplanation() {
+        assertTrue(Taxonomy.needsExplanationEnrichment("उपर्युक्त प्रश्न की व्याख्या देखें।"))
+        assertTrue(Taxonomy.needsExplanationEnrichment("व्याख्या इसी पुस्तक के पृष्ठ 10 पर देखें।"))
+        assertTrue(Taxonomy.needsExplanationEnrichment("अग्रलिखित सारणी में देखें।"))
+        assertTrue(Taxonomy.needsExplanationEnrichment(""))
+        assertFalse(Taxonomy.needsExplanationEnrichment("कालीबंगा हनुमानगढ़ जिले में घग्घर नदी के किनारे स्थित प्राचीन स्थल है।"))
+
+        val mcq = McqEntity(
+            id = "mcq_kalibanga",
+            questionHi = "कालीबंगा सभ्यता किस नदी के किनारे विकसित हुई?",
+            option0Hi = "बनास",
+            option1Hi = "घग्घर",
+            option2Hi = "लूणी",
+            option3Hi = "चम्बल",
+            correctIndex = 1,
+            explanationHi = "उपर्युक्त प्रश्न की व्याख्या देखें।",
+            subjectId = "itihas",
+            topicHi = "प्राचीन सभ्यताएँ"
+        )
+        val groundingNote = NoteEntity(
+            id = "note_kalibanga",
+            titleHi = "कालीबंगा सभ्यता",
+            contentHi = "कालीबंगा हनुमानगढ़ जिले में प्राचीन सरस्वती (घग्घर) नदी के बाएँ तट पर स्थित हड़प्पा कालीन स्थल है। यहाँ से जूते हुए खेत के साक्ष्य मिले हैं।",
+            subjectId = "itihas",
+            topicHi = "प्राचीन सभ्यताएँ"
+        )
+        val enriched = AiExamBrainRepository().buildNoteGroundedExplanation(mcq, listOf(groundingNote))
+        assertFalse(Taxonomy.needsExplanationEnrichment(enriched))
+        assertTrue(enriched.contains("घग्घर"))
+        assertTrue(enriched.contains("कालीबंगा"))
+    }
+
+    @Test
+    fun quizIntroScreen_displaysQuestionsMarksTimeHindiAndStartsQuiz() {
+        val sampleMcqs = List(15) { i ->
+            McqEntity("m_$i", "प्रश्न $i?", "अ", "ब", "स", "द", 0, "व्याख्या $i", "itihas", "मेवाड़ का इतिहास")
+        }
+        var started = false
+        composeRule.setContent {
+            VijetaTheme {
+                QuizIntroScreen(
+                    introState = QuizIntroUiState(
+                        subjectId = "itihas",
+                        topicHi = "मेवाड़ का इतिहास",
+                        setIndex = 0,
+                        mode = "SET",
+                        mcqs = sampleMcqs
+                    ),
+                    onStartQuiz = { started = true },
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("QUESTIONS").assertIsDisplayed()
+        composeRule.onNodeWithText("MARKS").assertIsDisplayed()
+        composeRule.onNodeWithText("TOTAL TIME").assertIsDisplayed()
+        composeRule.onNodeWithText("Hindi • हिंदी").assertIsDisplayed()
+        composeRule.onNodeWithText("15 Min").assertIsDisplayed()
+        composeRule.onNodeWithTag("intro_start_quiz_button").performClick()
+        assertTrue(started)
+    }
+
+    @Test
+    fun mainNavigation_hasExactlyThreeTabs_andExcludesNotes() {
+        assertEquals(3, MainTab.entries.size)
+        assertFalse(MainTab.entries.any { it.labelHi.contains("नोट्स") || it.route == "notes" })
     }
 }

@@ -21,11 +21,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +39,8 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,11 +52,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,8 +70,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.Taxonomy
+import com.example.data.local.McqEntity
 import com.example.data.remote.BookmarkRecord
 import com.example.ui.theme.VijetaError
 import com.example.ui.theme.VijetaErrorContainer
@@ -73,7 +82,192 @@ import com.example.ui.theme.VijetaSuccessContainer
 import com.example.ui.theme.VijetaTertiary
 import com.example.ui.theme.VijetaTertiaryContainer
 import com.example.ui.viewmodel.ActiveQuizUiState
+import com.example.ui.viewmodel.QuizIntroUiState
 import com.example.ui.viewmodel.SolutionFilter
+
+@Composable
+fun QuizIntroScreen(
+    introState: QuizIntroUiState,
+    onStartQuiz: () -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler { onBack() }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("intro_back_button")) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "वापस",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                Text(
+                    text = Taxonomy.getSubjectTitleHi(introState.subjectId),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.navigationBarsPadding()
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)) {
+                    Button(
+                        onClick = onStartQuiz,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("intro_start_quiz_button")
+                    ) {
+                        Text(
+                            text = "Start Quiz",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Spacer(Modifier.height(4.dp))
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier.size(76.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Quiz,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            }
+
+            val setSuffix = if (introState.mode == "SET" || introState.mode == "AI_NEW") {
+                " • सेट ${introState.setIndex + 1}"
+            } else ""
+
+            Text(
+                text = "${introState.topicHi}$setSuffix",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Text(
+                    text = "Hindi • हिंदी",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+
+            // 3-Column Summary Card: QUESTIONS | MARKS | TOTAL TIME
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth().testTag("intro_summary_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 18.dp, horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IntroStatColumn("QUESTIONS", "${introState.totalQuestions}", Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(36.dp)
+                            .background(MaterialTheme.colorScheme.outline)
+                    )
+                    IntroStatColumn("MARKS", "${introState.totalMarks}", Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(36.dp)
+                            .background(MaterialTheme.colorScheme.outline)
+                    )
+                    IntroStatColumn("TOTAL TIME", "${introState.totalMinutes} Min", Modifier.weight(1f))
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "प्रत्येक सही उत्तर पर +1.0 अंक। कोई नकारात्मक अंकन (-0.0) नहीं। सबमिट करते ही तुरंत सभी प्रश्नों की विस्तृत व्याख्या देखें।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IntroStatColumn(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -85,6 +279,8 @@ fun QuizAndResultHost(
     onGoToQuestion: (Int) -> Unit,
     onSaveAndNext: () -> Unit,
     onSubmitQuiz: () -> Unit,
+    onToggleLanguage: () -> Unit = {},
+    onReportQuestion: (mcq: McqEntity, reason: String, details: String) -> Unit = { _, _, _ -> },
     onToggleBookmark: (itemType: String, itemId: String, subjectId: String, topicHi: String, preview: String) -> Unit,
     onExit: () -> Unit
 ) {
@@ -103,6 +299,7 @@ fun QuizAndResultHost(
     var showPalette by remember { mutableStateOf(false) }
     var showSubmitConfirm by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
 
     BackHandler { showExitConfirm = true }
 
@@ -111,17 +308,33 @@ fun QuizAndResultHost(
     val isMarked = mcq.id in quizState.markedIds
     val isBookmarked = bookmarks.any { it.itemType == "MCQ" && it.itemId == mcq.id }
 
-    val mins = quizState.remainingSeconds / 60
+    val totalDurationSec = quizState.attempt.durationSeconds.toInt().coerceAtLeast(1)
+    val timerFraction = (quizState.remainingSeconds.toFloat() / totalDurationSec.toFloat()).coerceIn(0f, 1f)
+    val hrs = quizState.remainingSeconds / 3600
+    val mins = (quizState.remainingSeconds % 3600) / 60
     val secs = quizState.remainingSeconds % 60
-    val timerLabel = "%02d:%02d".format(mins, secs)
+    val timerLabel = "%02d:%02d:%02d".format(hrs, mins, secs)
+
+    val qElapsed = quizState.questionElapsedSeconds[mcq.id] ?: 0
+    val qElapsedLabel = "%02d:%02d".format(qElapsed / 60, qElapsed % 60)
+
+    val stripState = rememberLazyListState()
+    LaunchedEffect(quizState.currentIndex) {
+        stripState.animateScrollToItem((quizState.currentIndex - 2).coerceAtLeast(0))
+    }
+
+    val displayEnglish = quizState.isEnglishMode && mcq.hasEnglishContent()
+    val displayQuestion = if (displayEnglish) mcq.questionEn else mcq.questionHi
+    val displayOptions = if (displayEnglish) mcq.optionsEnList() else mcq.optionsList()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.statusBarsPadding()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .statusBarsPadding()
             ) {
                 Row(
                     modifier = Modifier
@@ -130,56 +343,72 @@ fun QuizAndResultHost(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         IconButton(onClick = { showExitConfirm = true }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "बाहर जाएं")
                         }
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Filled.Timer, contentDescription = "शेष समय", modifier = Modifier.size(16.dp))
-                                Text(timerLabel, style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "${quizState.currentIndex + 1} / ${quizState.mcqs.size}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                onToggleBookmark(
-                                    "MCQ",
-                                    mcq.id,
-                                    mcq.subjectId,
-                                    mcq.topicHi,
-                                    mcq.questionHi
-                                )
-                            },
-                            modifier = Modifier.testTag("quiz_bookmark_button")
-                        ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(30.dp)) {
+                            CircularProgressIndicator(
+                                progress = { timerFraction },
+                                modifier = Modifier.fillMaxSize(),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainer
+                            )
                             Icon(
-                                imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                                contentDescription = "बुकमार्क",
-                                tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                imageVector = Icons.Filled.Timer,
+                                contentDescription = "शेष समय",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
-                        IconButton(
-                            onClick = { showPalette = true },
-                            modifier = Modifier.testTag("quiz_palette_button")
-                        ) {
-                            Icon(Icons.Filled.GridView, contentDescription = "प्रश्न पैलेट")
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = timerLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = quizState.attempt.topicHi,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (quizState.isEnglishMode) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(
+                                1.dp,
+                                if (quizState.isEnglishMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onToggleLanguage)
+                                .testTag("quiz_lang_toggle")
+                        ) {
+                            Text(
+                                text = "E|अ",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (quizState.isEnglishMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+
                         Button(
                             onClick = { showSubmitConfirm = true },
                             shape = RoundedCornerShape(8.dp),
@@ -189,11 +418,83 @@ fun QuizAndResultHost(
                             if (quizState.isSubmitting) {
                                 CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                             } else {
-                                Text("जमा करें", style = MaterialTheme.typography.labelMedium)
+                                Text("SUBMIT", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                             }
                         }
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                // Horizontal Scrollable Question Number Strip + Grid Palette Trigger
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LazyRow(
+                        state = stripState,
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        itemsIndexed(quizState.mcqs) { idx, item ->
+                            val isCurrent = idx == quizState.currentIndex
+                            val isAns = quizState.answers[item.id] != null
+                            val isMk = item.id in quizState.markedIds
+                            val isVis = item.id in quizState.visitedIds || isCurrent
+                            val chipBg = when {
+                                isCurrent -> MaterialTheme.colorScheme.primary
+                                isAns -> VijetaSuccessContainer
+                                isMk -> VijetaTertiaryContainer
+                                isVis -> VijetaErrorContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainer
+                            }
+                            val chipFg = when {
+                                isCurrent -> Color.White
+                                isAns -> VijetaSuccess
+                                isMk -> VijetaTertiary
+                                isVis -> VijetaError
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = chipBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onGoToQuestion(idx) }
+                                    .testTag("strip_q_${idx + 1}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        color = chipFg
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { showPalette = true },
+                        modifier = Modifier.testTag("quiz_palette_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.GridView,
+                            contentDescription = "प्रश्न पैलेट",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
         },
         bottomBar = {
@@ -213,25 +514,27 @@ fun QuizAndResultHost(
                         onClick = { onGoToQuestion(quizState.currentIndex - 1) },
                         enabled = quizState.currentIndex > 0,
                         shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("पिछला", style = MaterialTheme.typography.labelMedium)
+                        Text("Previous", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
 
                     OutlinedButton(
                         onClick = { onToggleMark(mcq.id) },
                         shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = if (isMarked) VijetaTertiaryContainer else Color.Transparent,
                             contentColor = if (isMarked) VijetaTertiary else MaterialTheme.colorScheme.onSurface
                         ),
-                        modifier = Modifier.weight(1.1f).height(48.dp)
+                        modifier = Modifier.weight(0.95f).height(48.dp)
                     ) {
                         Icon(Icons.Filled.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (isMarked) "चिह्नित" else "समीक्षा", style = MaterialTheme.typography.labelMedium)
+                        Text(if (isMarked) "Marked" else "Mark", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
 
                     Button(
@@ -243,11 +546,15 @@ fun QuizAndResultHost(
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1.2f).height(48.dp).testTag("quiz_save_next_button")
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.weight(1.1f).height(48.dp).testTag("quiz_save_next_button")
                     ) {
                         Text(
-                            text = if (quizState.currentIndex == quizState.mcqs.lastIndex) "पूर्ण करें" else "सहेजें व अगला",
-                            style = MaterialTheme.typography.labelMedium
+                            text = if (quizState.currentIndex == quizState.mcqs.lastIndex) "Submit" else "Next",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -264,54 +571,129 @@ fun QuizAndResultHost(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Meta Strip: Per-question timer +1.0 / -0.0 pills + Report + Bookmark
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = Taxonomy.getSubjectTitleHi(mcq.subjectId),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-                if (mcq.isAiGenerated) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                        color = MaterialTheme.colorScheme.surfaceContainer
                     ) {
                         Text(
-                            text = "AI पैटर्न प्रश्न",
+                            text = qElapsedLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = VijetaSuccessContainer
+                    ) {
+                        Text(
+                            text = "+1.0",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VijetaSuccess,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = VijetaErrorContainer
+                    ) {
+                        Text(
+                            text = "-0.0",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VijetaError,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
+                    if (mcq.isAiGenerated) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showReportDialog = true },
+                        modifier = Modifier.testTag("quiz_report_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ReportProblem,
+                            contentDescription = "प्रश्न रिपोर्ट करें",
+                            tint = VijetaTertiary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onToggleBookmark("MCQ", mcq.id, mcq.subjectId, mcq.topicHi, mcq.questionHi)
+                        },
+                        modifier = Modifier.testTag("quiz_bookmark_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            contentDescription = "बुकमार्क",
+                            tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
 
+            if (quizState.isTranslatingQuestion) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Text("Translating to English...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+
+            // Question Card
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "Q${quizState.currentIndex + 1}. ${mcq.questionHi}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(16.dp)
-                )
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "${Taxonomy.getSubjectTitleHi(mcq.subjectId)} • ${mcq.topicHi}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Q${quizState.currentIndex + 1}. $displayQuestion",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
 
-            val labels = listOf("अ", "ब", "स", "द")
-            mcq.optionsList().forEachIndexed { optIdx, optText ->
+            // Roomy Dark-Bordered Option Cards numbered 1., 2., 3., 4.
+            displayOptions.forEachIndexed { optIdx, optText ->
                 val isSelected = selectedOption == optIdx
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
                         width = if (isSelected) 1.5.dp else 1.dp,
@@ -319,23 +701,23 @@ fun QuizAndResultHost(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { onSelectAnswer(mcq.id, optIdx) }
                         .testTag("quiz_option_$optIdx")
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 15.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = CircleShape,
                             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.size(30.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = labels.getOrElse(optIdx) { "${optIdx + 1}" },
+                                    text = "${optIdx + 1}.",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
                                 )
@@ -351,6 +733,64 @@ fun QuizAndResultHost(
                 }
             }
         }
+    }
+
+    if (showReportDialog) {
+        val reasons = listOf(
+            "गलत उत्तर कुंजी",
+            "प्रश्न अस्पष्ट / त्रुटिपूर्ण",
+            "विकल्प में त्रुटि",
+            "गलत विषय / टॉपिक"
+        )
+        var selectedReason by remember { mutableStateOf(reasons.first()) }
+        var details by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showReportDialog = false },
+            title = { Text("Report Question!") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "समस्या का कारण चुनें:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        reasons.forEach { r ->
+                            FilterChip(
+                                selected = selectedReason == r,
+                                onClick = { selectedReason = r },
+                                label = { Text(r, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = details,
+                        onValueChange = { details = it },
+                        label = { Text("अतिरिक्त विवरण (वैकल्पिक)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("report_details_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showReportDialog = false
+                        onReportQuestion(mcq, selectedReason, details)
+                    },
+                    modifier = Modifier.testTag("submit_report_button")
+                ) {
+                    Text("रिपोर्ट भेजें")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReportDialog = false }) { Text("रद्द करें") }
+            }
+        )
     }
 
     if (showPalette) {
@@ -547,7 +987,7 @@ fun QuizResultScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -586,11 +1026,26 @@ fun QuizResultScreen(
             }
 
             item {
-                Text(
-                    text = "प्रश्नों की व्याख्या",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "प्रश्नों की व्याख्या",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (quizState.isEnrichingExplanations) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Text("व्याख्या तैयार...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SolutionFilter.entries.forEach { sf ->
@@ -608,7 +1063,7 @@ fun QuizResultScreen(
                 item {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -625,9 +1080,20 @@ fun QuizResultScreen(
                     val isCorrect = chosen == mcq.correctIndex
                     val isSaved = mcq.id in savedMcqIds
                     val opts = mcq.optionsList()
+                    val resolvedExplanation = if (Taxonomy.needsExplanationEnrichment(mcq.explanationHi)) {
+                        val correctOpt = opts.getOrElse(mcq.correctIndex) { "" }
+                        val cleanTopic = mcq.topicHi.replace(Regex("^\\d+\\.\\s*"), "").trim()
+                        if (correctOpt.isNotBlank()) {
+                            "सही उत्तर '$correctOpt' है। यह तथ्य ${Taxonomy.getSubjectTitleHi(mcq.subjectId)} (${cleanTopic}) के अंतर्गत मुख्य परीक्षा तथ्य है।"
+                        } else {
+                            mcq.explanationHi
+                        }
+                    } else {
+                        mcq.explanationHi
+                    }
 
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth()
@@ -664,7 +1130,8 @@ fun QuizResultScreen(
                             Text(
                                 text = "${idx + 1}. ${mcq.questionHi}",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
 
                             if (chosen != null) {
@@ -700,14 +1167,15 @@ fun QuizResultScreen(
                                 )
                             }
 
-                            if (mcq.explanationHi.isNotBlank()) {
+                            if (resolvedExplanation.isNotBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "व्याख्या: ${mcq.explanationHi}",
+                                        text = "व्याख्या: $resolvedExplanation",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.padding(10.dp)

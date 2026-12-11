@@ -16,6 +16,12 @@ data class TopicCountRow(
     val totalCount: Int
 )
 
+data class TopicSearchRow(
+    val subjectId: String,
+    val topicHi: String,
+    val totalCount: Int
+)
+
 @Dao
 interface NoteDao {
     @Query("SELECT COUNT(*) FROM notes WHERE (:includeCa = 1 OR isCurrentAffairs = 0)")
@@ -47,6 +53,20 @@ interface NoteDao {
 
     @Query("SELECT * FROM notes WHERE (:includeCa = 1 OR isCurrentAffairs = 0) AND (titleHi LIKE '%' || :query || '%' OR contentHi LIKE '%' || :query || '%') LIMIT 60")
     suspend fun searchNotes(query: String, includeCa: Int = 0): List<NoteEntity>
+
+    @Query(
+        "SELECT * FROM notes WHERE subjectId = :subjectId AND (:includeCa = 1 OR isCurrentAffairs = 0) " +
+            "AND (topicHi LIKE '%' || :kw1 || '%' OR titleHi LIKE '%' || :kw1 || '%' OR contentHi LIKE '%' || :kw1 || '%' " +
+            "OR (:kw2 != '' AND (titleHi LIKE '%' || :kw2 || '%' OR contentHi LIKE '%' || :kw2 || '%'))) " +
+            "LIMIT :limit"
+    )
+    suspend fun findBySubjectAndKeywords(
+        subjectId: String,
+        kw1: String,
+        kw2: String = "",
+        limit: Int = 8,
+        includeCa: Int = 0
+    ): List<NoteEntity>
 
     @Query("SELECT titleHi FROM notes")
     suspend fun getAllTitles(): List<String>
@@ -166,6 +186,26 @@ interface McqDao {
 
     @Query("SELECT * FROM mcqs WHERE (:subjectId = '' OR subjectId = :subjectId) AND (:query = '' OR questionHi LIKE '%' || :query || '%' OR topicHi LIKE '%' || :query || '%') ORDER BY createdAt DESC, id ASC LIMIT :limit")
     fun observeAdminMcqs(subjectId: String = "", query: String = "", limit: Int = 120): Flow<List<McqEntity>>
+
+    @Query("SELECT subjectId, topicHi, COUNT(*) AS totalCount FROM mcqs WHERE (:includeCa = 1 OR isCurrentAffairs = 0) AND topicHi LIKE '%' || :query || '%' GROUP BY subjectId, topicHi ORDER BY totalCount DESC LIMIT 20")
+    suspend fun searchTopics(query: String, includeCa: Int = 0): List<TopicSearchRow>
+
+    @Query("SELECT * FROM mcqs WHERE (:includeCa = 1 OR isCurrentAffairs = 0) AND (questionHi LIKE '%' || :query || '%' OR topicHi LIKE '%' || :query || '%') LIMIT :limit")
+    suspend fun searchMcqs(query: String, limit: Int = 25, includeCa: Int = 0): List<McqEntity>
+
+    @Query("UPDATE mcqs SET explanationHi = :explanationHi WHERE id = :mcqId")
+    suspend fun updateExplanation(mcqId: String, explanationHi: String)
+
+    @Query("UPDATE mcqs SET questionEn = :questionEn, option0En = :o0, option1En = :o1, option2En = :o2, option3En = :o3, explanationEn = :explanationEn WHERE id = :mcqId")
+    suspend fun updateEnglishContent(
+        mcqId: String,
+        questionEn: String,
+        o0: String,
+        o1: String,
+        o2: String,
+        o3: String,
+        explanationEn: String
+    )
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(mcqs: List<McqEntity>)

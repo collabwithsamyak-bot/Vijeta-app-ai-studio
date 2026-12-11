@@ -3,6 +3,7 @@ package com.example.data.ai
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.core.Taxonomy
+import com.example.data.local.McqEntity
 import com.example.data.local.NoteEntity
 import com.example.data.remote.AiPatternBlueprint
 import com.example.data.remote.AiReviewItem
@@ -52,6 +53,12 @@ data class ExamExtractionBundle(
 data class McqGenerationResult(
     val accepted: List<AiReviewItem>,
     val rejectedCount: Int
+)
+
+data class TranslatedMcq(
+    val questionEn: String,
+    val optionsEn: List<String>,
+    val explanationEn: String
 )
 
 class AiExamBrainRepository {
@@ -147,6 +154,27 @@ class AiExamBrainRepository {
         }
     )
 
+    private val explanationSchema = Schema.obj(
+        properties = mapOf(
+            "items" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "id" to Schema.string(),
+                        "explanation_hi" to Schema.string("Clear factual Hindi explanation grounded in provided notes")
+                    )
+                )
+            )
+        )
+    )
+
+    private val translationSchema = Schema.obj(
+        properties = mapOf(
+            "question_en" to Schema.string(),
+            "options_en" to Schema.array(Schema.string()),
+            "explanation_en" to Schema.string()
+        )
+    )
+
     private val primaryExtractionModel by lazy {
         createStructuredModel("gemini-4-hydrogen", ThinkingLevel.LOW, extractionSchema)
     }
@@ -159,6 +187,17 @@ class AiExamBrainRepository {
     }
     private val fallbackMcqGenModel by lazy {
         createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, generatedMcqSchema)
+    }
+
+    private val primaryExplanationModel by lazy {
+        createStructuredModel("gemini-4-hydrogen", ThinkingLevel.LOW, explanationSchema)
+    }
+    private val fallbackExplanationModel by lazy {
+        createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, explanationSchema)
+    }
+
+    private val primaryTranslateModel by lazy {
+        createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, translationSchema)
     }
 
     private fun isTransientFailure(e: Exception): Boolean {
@@ -513,5 +552,177 @@ class AiExamBrainRepository {
             )
         }
         return McqGenerationResult(accepted = results, rejectedCount = rejectedCount)
+    }
+
+    /**
+     * Resolves missing, placeholder, or cross-reference explanations ("उपर्युक्त प्रश्न की व्याख्या देखें", etc.)
+     * using matching server-side Notes + Gemini AI (Firebase AI Logic), with a deterministic note-grounded
+     * fallback when Firebase AI is offline/unavailable.
+     */
+    suspend fun enrichMissingExplanations(
+        mcqs: List<McqEntity>,
+        notesByMcqId: Map<String, List<NoteEntity>>,
+        firebaseReady: Boolean
+    ): Map<String, String> {
+        val targets = mcqs.filter { Taxonomy.needsExplanationEnrichment(it.explanationHi) }
+        if (targets.isEmpty()) return emptyMap()
+
+        val resolved = linkedMapOf<String, String>()
+
+        if (firebaseReady) {
+            for (chunk in targets.chunked(8)) {
+                val payload = chunk.joinToString("\n\n") { m ->
+                    val opts = m.optionsList()
+                    val ans = opts.getOrElse(m.correctIndex) { "" }
+                    val notes = notesByMcqId[m.id].orEmpty().take(3).joinToString(" | ") { n ->
+                        "${n.titleHi}: ${n.contentHi.take(360)}"
+                    }
+                    """
+                    ID: ${m.id}
+                    Topic: ${m.topicHi} (${Taxonomy.getSubjectTitleHi(m.subjectId)})
+                    Question: ${m.questionHi}
+                    Correct Option (${m.correctIndex + 1}): $ans
+                    Other Options: ${opts.joinToString(" / ")}
+                    Reference Notes: ${notes.ifBlank { "None" }}
+                    """.trimIndent()
+                }
+
+                val prompt = """
+                    You are an expert RPSC/RSSB Rajasthan GK educator.
+                    For each MCQ below, its original explanation was missing or a cross-reference like "उपर्युक्त प्रश्न की व्याख्या देखें".
+                    Write a clear, self-contained, accurate 2-3 sentence Hindi (Devanagari) explanation ('explanation_hi') grounded in the Reference Notes and matching the verified Correct Option.
+                    Never write cross-references like "उपर्युक्त प्रश्न", "ऊपर देखें", or page numbers. Always explain the actual historical/geographical/polity fact clearly for students.
+
+                    MCQs:
+                    $payload
+                """.trimIndent()
+
+                try {
+                    val jsonStr = runWithFallback(primaryExplanationModel, fallbackExplanationModel) { model ->
+                        val buf = StringBuilder()
+                        model.generateContentStream(prompt).collect { c -> buf.append(c.text.orEmpty()) }
+                        buf.toString()
+                    }
+                    val arr = JSONObject(jsonStr).optJSONArray("items")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val id = obj.optString("id").trim()
+                            val exp = obj.optString("explanation_hi").trim()
+                            if (id.isNotBlank() && !Taxonomy.needsExplanationEnrichment(exp)) {
+                                resolved[id] = exp
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "AI explanation enrichment failed for chunk; using Note-grounded resolver", e)
+                }
+            }
+        }
+
+        for (m in targets) {
+            if (!resolved.containsKey(m.id)) {
+                resolved[m.id] = buildNoteGroundedExplanation(m, notesByMcqId[m.id].orEmpty())
+            }
+        }
+        return resolved
+    }
+
+    fun buildNoteGroundedExplanation(mcq: McqEntity, matchingNotes: List<NoteEntity>): String {
+        val correctAns = mcq.optionsList().getOrNull(mcq.correctIndex).orEmpty().trim()
+        val keywords = Taxonomy.extractSearchKeywords(correctAns, mcq.questionHi, mcq.topicHi, maxKeywords = 6)
+
+        // Score note sentences/bullets by overlap with correct answer & question keywords
+        val scoredLines = matchingNotes.flatMap { note ->
+            val rawLines = note.contentHi.split('\n', '।')
+                .map { it.trim().trimStart('•', '-', ' ') }
+                .filter { it.length >= 20 && !Taxonomy.needsExplanationEnrichment(it) }
+            rawLines.map { line ->
+                var score = 0
+                if (correctAns.length >= 2 && line.contains(correctAns, ignoreCase = true)) score += 6
+                keywords.forEach { kw ->
+                    if (line.contains(kw, ignoreCase = true)) score += 2
+                }
+                if (note.topicHi.isNotBlank() && mcq.topicHi.contains(note.topicHi.take(10), ignoreCase = true)) {
+                    score += 1
+                }
+                Triple(score, line, note.titleHi)
+            }
+        }.sortedByDescending { it.first }
+
+        val bestMatch = scoredLines.firstOrNull { it.first >= 2 }
+        if (bestMatch != null) {
+            val snippet = bestMatch.second.take(260).trimEnd('।') + "।"
+            return if (correctAns.isNotBlank() && !snippet.contains(correctAns, ignoreCase = true)) {
+                "सही उत्तर '${correctAns}' है। $snippet (${bestMatch.third})"
+            } else {
+                "$snippet (${bestMatch.third})"
+            }
+        }
+
+        val fallbackNote = matchingNotes.firstOrNull()
+        val fallbackFact = fallbackNote?.contentHi
+            ?.split('\n', '।')
+            ?.firstOrNull { it.trim().length >= 20 }
+            ?.trim()
+            ?.take(200)
+            ?.trimEnd('।')
+
+        val cleanTopic = mcq.topicHi.replace(Regex("^\\d+\\.\\s*"), "").trim()
+        return buildString {
+            if (correctAns.isNotBlank()) {
+                append("इस प्रश्न का सही उत्तर '${correctAns}' है")
+                if (cleanTopic.isNotBlank()) append(" (प्रकरण: $cleanTopic)")
+                append("। ")
+            }
+            if (!fallbackFact.isNullOrBlank()) {
+                append("संदर्भ तथ्य (${fallbackNote.titleHi}): $fallbackFact।")
+            } else {
+                append("${Taxonomy.getSubjectTitleHi(mcq.subjectId)} के अंतर्गत '$cleanTopic' से संबंधित यह तथ्य RPSC/RSSB परीक्षाओं में प्रमुखता से पूछा जाता है।")
+            }
+        }.trim()
+    }
+
+    suspend fun translateMcqToEnglish(mcq: McqEntity, firebaseReady: Boolean): TranslatedMcq? {
+        if (mcq.hasEnglishContent()) {
+            return TranslatedMcq(mcq.questionEn, mcq.optionsEnList(), mcq.explanationEn)
+        }
+        if (!firebaseReady) return null
+        val prompt = """
+            Translate this Rajasthan GK multiple-choice question accurately into crisp academic English.
+            Preserve proper nouns (Mewar, Marwar, Kalibanga, RPSC, etc.) faithfully.
+            Question (Hindi): ${mcq.questionHi}
+            Options (Hindi 1..4):
+            1. ${mcq.option0Hi}
+            2. ${mcq.option1Hi}
+            3. ${mcq.option2Hi}
+            4. ${mcq.option3Hi}
+            Explanation (Hindi): ${mcq.explanationHi}
+        """.trimIndent()
+
+        return try {
+            val jsonStr = withTimeout(PRIMARY_TIMEOUT_MS) {
+                val buf = StringBuilder()
+                primaryTranslateModel.generateContentStream(prompt).collect { c -> buf.append(c.text.orEmpty()) }
+                buf.toString()
+            }
+            val obj = JSONObject(jsonStr)
+            val qEn = obj.optString("question_en").trim()
+            val arr = obj.optJSONArray("options_en")
+            val opts = if (arr != null && arr.length() == 4) {
+                (0 until 4).map { arr.optString(it).trim() }
+            } else emptyList()
+            val expEn = obj.optString("explanation_en").trim()
+            if (qEn.isNotBlank() && opts.size == 4 && opts.all { it.isNotBlank() }) {
+                TranslatedMcq(qEn, opts, expEn)
+            } else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "English toggle translation failed", e)
+            null
+        }
     }
 }

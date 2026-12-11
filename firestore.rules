@@ -426,5 +426,23 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy;
       allow delete: if isAdmin() && isValidId(jobId);
     }
+
+    match /question_reports/{reportId} {
+      allow get: if isValidId(reportId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(reportId) &&
+        incoming().keys().hasAll(['userId', 'mcqId', 'subjectId', 'topicHi', 'reason', 'details', 'status', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'mcqId', 'subjectId', 'topicHi', 'reason', 'details', 'status', 'createdAt']) &&
+        incoming().userId == request.auth.uid &&
+        incoming().mcqId is string && incoming().mcqId.size() >= 1 && incoming().mcqId.size() <= 128 &&
+        isValidSubjectId(incoming().subjectId) &&
+        incoming().topicHi is string && incoming().topicHi.size() <= 200 &&
+        incoming().reason is string && incoming().reason.size() >= 1 && incoming().reason.size() <= 160 &&
+        incoming().details is string && incoming().details.size() <= 1000 &&
+        incoming().status == 'OPEN' &&
+        isValidTimestamp(incoming().createdAt);
+      allow update, delete: if isAdmin() && isValidId(reportId);
+    }
   }
 }

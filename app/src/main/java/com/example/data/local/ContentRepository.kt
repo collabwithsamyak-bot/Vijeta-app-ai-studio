@@ -272,7 +272,7 @@ class ContentRepository(
                                 option2Hi = resolvedOpts[2],
                                 option3Hi = resolvedOpts[3],
                                 correctIndex = correctIndex,
-                                explanationHi = Taxonomy.resolveHindiText(expHi, expEn, "उत्तर कुंजी के अनुसार सही विकल्प।"),
+                                explanationHi = Taxonomy.resolveHindiText(expHi, expEn, ""),
                                 subjectId = subjectId,
                                 topicHi = topicHi.trim().ifBlank { "विविध" },
                                 questionEn = qEn,
@@ -281,7 +281,11 @@ class ContentRepository(
                                 isAiGenerated = false,
                                 isCurrentAffairs = false,
                                 stemHash = stemHash,
-                                createdAt = 1700000000000L + idx
+                                createdAt = 1700000000000L + idx,
+                                option0En = optsEn.getOrElse(0) { "" },
+                                option1En = optsEn.getOrElse(1) { "" },
+                                option2En = optsEn.getOrElse(2) { "" },
+                                option3En = optsEn.getOrElse(3) { "" }
                             )
                         )
                         idx++
@@ -408,6 +412,60 @@ class ContentRepository(
         withContext(Dispatchers.IO) {
             if (query.isBlank()) emptyList() else noteDao.searchNotes(query.trim(), includeCaInt)
         }
+
+    suspend fun searchPracticeTopics(query: String): List<TopicSearchRow> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length < 2) emptyList() else mcqDao.searchTopics(clean, includeCaInt)
+        }
+
+    suspend fun searchPracticeMcqs(query: String, limit: Int = 25): List<McqEntity> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length < 2) emptyList() else mcqDao.searchMcqs(clean, limit, includeCaInt)
+        }
+
+    suspend fun findGroundingNotesForMcq(mcq: McqEntity, limit: Int = 6): List<NoteEntity> =
+        withContext(Dispatchers.IO) {
+            val correctAns = mcq.optionsList().getOrNull(mcq.correctIndex).orEmpty()
+            val keywords = Taxonomy.extractSearchKeywords(correctAns, mcq.questionHi, mcq.topicHi)
+            val kw1 = keywords.getOrElse(0) { mcq.topicHi.take(16) }
+            val kw2 = keywords.getOrElse(1) { "" }
+            val matched = noteDao.findBySubjectAndKeywords(
+                subjectId = mcq.subjectId,
+                kw1 = kw1,
+                kw2 = kw2,
+                limit = limit,
+                includeCa = includeCaInt
+            )
+            if (matched.isNotEmpty()) matched else noteDao.getNotesForSubject(mcq.subjectId, limit, includeCaInt)
+        }
+
+    suspend fun updateMcqExplanation(mcqId: String, explanationHi: String) =
+        withContext(Dispatchers.IO) {
+            if (explanationHi.isNotBlank()) {
+                mcqDao.updateExplanation(mcqId, explanationHi.trim())
+            }
+        }
+
+    suspend fun updateMcqEnglishContent(
+        mcqId: String,
+        questionEn: String,
+        optionsEn: List<String>,
+        explanationEn: String
+    ) = withContext(Dispatchers.IO) {
+        if (questionEn.isNotBlank() && optionsEn.size == 4) {
+            mcqDao.updateEnglishContent(
+                mcqId = mcqId,
+                questionEn = questionEn.trim(),
+                o0 = optionsEn[0].trim(),
+                o1 = optionsEn[1].trim(),
+                o2 = optionsEn[2].trim(),
+                o3 = optionsEn[3].trim(),
+                explanationEn = explanationEn.trim()
+            )
+        }
+    }
 
     fun observeFlashcards(subjectId: String = "", topicHi: String = ""): Flow<List<FlashcardEntity>> =
         flashcardDao.observeFlashcards(subjectId, topicHi)
@@ -698,7 +756,11 @@ class ContentRepository(
                             examSource = obj.optString("examSource"),
                             difficulty = obj.optString("difficulty").ifBlank { "मध्यम" },
                             blueprintId = obj.optString("blueprintId"),
-                            stemHash = stemHash
+                            stemHash = stemHash,
+                            option0En = optsEnArr?.optString(0)?.trim().orEmpty(),
+                            option1En = optsEnArr?.optString(1)?.trim().orEmpty(),
+                            option2En = optsEnArr?.optString(2)?.trim().orEmpty(),
+                            option3En = optsEnArr?.optString(3)?.trim().orEmpty()
                         )
                     )
                 }
