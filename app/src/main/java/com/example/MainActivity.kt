@@ -1,0 +1,480 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.outlined.Style
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.UserPreferences
+import com.example.core.configureAppCheck
+import com.example.data.ai.AiExamBrainRepository
+import com.example.data.local.ContentRepository
+import com.example.data.local.VijetaDatabase
+import com.example.data.remote.FirestoreRepository
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.attemptAutoSignIn
+import com.example.ui.auth.signOut
+import com.example.ui.screens.AdminScreen
+import com.example.ui.screens.FlashcardScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.NotesScreen
+import com.example.ui.screens.PracticeScreen
+import com.example.ui.screens.QuizAndResultHost
+import com.example.ui.theme.VijetaError
+import com.example.ui.theme.VijetaErrorContainer
+import com.example.ui.theme.VijetaTheme
+import com.example.ui.viewmodel.AdminViewModel
+import com.example.ui.viewmodel.VijetaViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+
+enum class MainTab(
+    val route: String,
+    val labelHi: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    HOME("home", "होम", Icons.Filled.Home, Icons.Outlined.Home),
+    PRACTICE("practice", "अभ्यास", Icons.Filled.Quiz, Icons.Outlined.Quiz),
+    NOTES("notes", "नोट्स", Icons.Filled.Description, Icons.Outlined.Description),
+    CARDS("cards", "कार्ड्स", Icons.Filled.Style, Icons.Outlined.Style)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
+        enableEdgeToEdge()
+        setContent {
+            VijetaTheme {
+                VijetaRoot()
+            }
+        }
+    }
+}
+
+private fun authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
+    val auth = Firebase.auth
+    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        trySend(firebaseAuth.currentUser)
+    }
+    auth.addAuthStateListener(listener)
+    trySend(auth.currentUser)
+    awaitClose { auth.removeAuthStateListener(listener) }
+}
+
+@Composable
+private fun VijetaRoot() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+
+    val currentUser by remember { authStateFlow() }
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    var isCheckingAutoSignIn by remember { mutableStateOf(Firebase.auth.currentUser == null) }
+
+    LaunchedEffect(Unit) {
+        if (Firebase.auth.currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { isCheckingAutoSignIn = false },
+                onUnauthenticated = { isCheckingAutoSignIn = false },
+                scope = scope
+            )
+        } else {
+            isCheckingAutoSignIn = false
+        }
+    }
+
+    if (currentUser == null) {
+        if (isCheckingAutoSignIn) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(12.dp))
+                    Text("विजेता लोड हो रहा है...", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        } else {
+            AuthScreen(onAuthSuccess = { isCheckingAutoSignIn = false })
+        }
+        return
+    }
+
+    val uid = currentUser!!.uid
+    key(uid) {
+        AuthenticatedVijetaShell(
+            uid = uid,
+            onSignOutRequested = {
+                signOut(credentialManager = credentialManager, scope = scope)
+            }
+        )
+    }
+}
+
+@Composable
+private fun AuthenticatedVijetaShell(
+    uid: String,
+    onSignOutRequested: () -> Unit
+) {
+    val context = LocalContext.current
+
+    val vijetaViewModel: VijetaViewModel = viewModel(
+        key = "vijeta_$uid",
+        factory = viewModelFactory {
+            initializer {
+                val appCtx = context.applicationContext
+                val db = VijetaDatabase.getInstance(appCtx)
+                VijetaViewModel(
+                    contentRepo = ContentRepository(appCtx, db),
+                    firestoreRepo = FirestoreRepository(appCtx),
+                    prefs = UserPreferences(appCtx),
+                    currentUserId = uid
+                )
+            }
+        }
+    )
+
+    val isSeeding by vijetaViewModel.isSeeding.collectAsStateWithLifecycle()
+    val isAdmin by vijetaViewModel.isAdmin.collectAsStateWithLifecycle()
+    val userProfile by vijetaViewModel.userProfile.collectAsStateWithLifecycle()
+    val subjectInventories by vijetaViewModel.subjectInventories.collectAsStateWithLifecycle()
+    val unfinishedAttempt by vijetaViewModel.activeUnfinishedAttempt.collectAsStateWithLifecycle()
+    val completedAttempts by vijetaViewModel.completedAttempts.collectAsStateWithLifecycle()
+    val mistakes by vijetaViewModel.mistakes.collectAsStateWithLifecycle()
+    val bookmarks by vijetaViewModel.bookmarks.collectAsStateWithLifecycle()
+    val subjectAnalytics by vijetaViewModel.subjectAnalytics.collectAsStateWithLifecycle()
+    val topicAnalytics by vijetaViewModel.topicAnalytics.collectAsStateWithLifecycle()
+    val revisionProgress by vijetaViewModel.revisionProgress.collectAsStateWithLifecycle()
+    val activeQuiz by vijetaViewModel.activeQuiz.collectAsStateWithLifecycle()
+    val toastMessage by vijetaViewModel.toastMessage.collectAsStateWithLifecycle()
+    val errorBanner by vijetaViewModel.errorBanner.collectAsStateWithLifecycle()
+
+    var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    var practiceInitialSubjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showAdmin by rememberSaveable { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toastMessage) {
+        toastMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            vijetaViewModel.clearToast()
+        }
+    }
+
+    // Only instantiate AdminViewModel when authenticated user is verified admin and opens Admin Dashboard
+    if (isAdmin && showAdmin) {
+        val adminViewModel: AdminViewModel = viewModel(
+            key = "admin_$uid",
+            factory = viewModelFactory {
+                initializer {
+                    val appCtx = context.applicationContext
+                    val db = VijetaDatabase.getInstance(appCtx)
+                    AdminViewModel(
+                        contentRepo = ContentRepository(appCtx, db),
+                        firestoreRepo = FirestoreRepository(appCtx),
+                        aiRepo = AiExamBrainRepository(),
+                        aiJobStagingStore = com.example.data.ai.AiJobStagingStore(
+                            java.io.File(appCtx.filesDir, "ai_job_staging")
+                        ),
+                        currentUserId = uid
+                    )
+                }
+            }
+        )
+        val adminToast by adminViewModel.adminToast.collectAsStateWithLifecycle()
+        LaunchedEffect(adminToast) {
+            adminToast?.let { msg ->
+                snackbarHostState.showSnackbar(msg)
+                adminViewModel.clearToast()
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            AdminScreen(
+                adminViewModel = adminViewModel,
+                onBack = { showAdmin = false }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(16.dp)
+            )
+        }
+        return
+    }
+
+    // Active Quiz or Result Full-Screen Overlay
+    if (activeQuiz != null) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            QuizAndResultHost(
+                quizState = activeQuiz!!,
+                bookmarks = bookmarks,
+                onSelectAnswer = { id, opt -> vijetaViewModel.selectAnswer(id, opt) },
+                onToggleMark = { id -> vijetaViewModel.toggleMarkForReview(id) },
+                onGoToQuestion = { idx -> vijetaViewModel.goToQuestion(idx) },
+                onSaveAndNext = { vijetaViewModel.saveAndNext() },
+                onSubmitQuiz = { vijetaViewModel.submitActiveQuiz() },
+                onToggleBookmark = { type, id, sid, topic, preview ->
+                    vijetaViewModel.toggleBookmark(type, id, sid, topic, preview)
+                },
+                onExit = { vijetaViewModel.closeQuizSession() }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(16.dp)
+            )
+        }
+        return
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideScreen = maxWidth >= 600.dp
+
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            bottomBar = {
+                if (!isWideScreen) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                        ) {
+                            MainTab.entries.forEach { tab ->
+                                val selected = selectedTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { selectedTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.labelHi
+                                        )
+                                    },
+                                    label = { Text(tab.labelHi) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                    ),
+                                    modifier = Modifier.testTag("nav_tab_${tab.route}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (isWideScreen) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding()
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = selectedTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { selectedTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.labelHi
+                                    )
+                                },
+                                label = { Text(tab.labelHi) },
+                                modifier = Modifier.testTag("rail_tab_${tab.route}")
+                            )
+                        }
+                        if (isAdmin) {
+                            Spacer(Modifier.weight(1f))
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = { showAdmin = true },
+                                icon = {
+                                    Icon(Icons.Filled.AdminPanelSettings, contentDescription = "एडमिन")
+                                },
+                                label = { Text("एडमिन") },
+                                modifier = Modifier.testTag("rail_tab_admin")
+                            )
+                        }
+                    }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outline)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .statusBarsPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (isSeeding) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = "राजस्थान GK डेटाबेस प्रारंभ किया जा रहा है...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
+                            }
+                        }
+                    }
+
+                    if (errorBanner != null) {
+                        Surface(
+                            color = VijetaErrorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = errorBanner!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VijetaError,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { vijetaViewModel.clearError() }) {
+                                    Text("ठीक")
+                                }
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .widthIn(max = 860.dp)
+                            .fillMaxWidth()
+                    ) {
+                        when (selectedTab) {
+                            MainTab.HOME -> HomeScreen(
+                                userProfile = userProfile,
+                                isAdmin = isAdmin,
+                                subjectInventories = subjectInventories,
+                                unfinishedAttempt = unfinishedAttempt,
+                                completedAttempts = completedAttempts,
+                                mistakes = mistakes,
+                                subjectAnalytics = subjectAnalytics,
+                                topicAnalytics = topicAnalytics,
+                                revisionProgress = revisionProgress,
+                                onResumeAttempt = { attempt -> vijetaViewModel.resumeLastQuiz(attempt) },
+                                onStartMistakeRevision = { filter -> vijetaViewModel.startMistakeRevisionQuiz(filter) },
+                                onSubjectClick = { subjectId ->
+                                    practiceInitialSubjectId = subjectId
+                                    selectedTab = MainTab.PRACTICE
+                                },
+                                onOpenAttemptResult = { attempt -> vijetaViewModel.openCompletedResult(attempt) },
+                                onOpenAdmin = { showAdmin = true },
+                                onSignOut = onSignOutRequested
+                            )
+                            MainTab.PRACTICE -> PracticeScreen(
+                                viewModel = vijetaViewModel,
+                                initialSubjectId = practiceInitialSubjectId
+                            )
+                            MainTab.NOTES -> NotesScreen(viewModel = vijetaViewModel)
+                            MainTab.CARDS -> FlashcardScreen(viewModel = vijetaViewModel)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

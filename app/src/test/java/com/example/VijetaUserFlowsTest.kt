@@ -1,0 +1,544 @@
+package com.example
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.core.FeatureFlags
+import com.example.core.Taxonomy
+import com.example.data.local.ContentRepository
+import com.example.data.local.FlashcardEntity
+import com.example.data.local.ImportType
+import com.example.data.local.McqEntity
+import com.example.data.local.NoteEntity
+import com.example.data.local.SubjectInventory
+import com.example.data.local.TopicCountRow
+import com.example.data.local.VijetaDatabase
+import com.example.data.remote.BookmarkRecord
+import com.example.data.remote.FlashcardReview
+import com.example.data.remote.MistakeRecord
+import com.example.data.remote.QuizAttempt
+import com.example.data.remote.UserProfile
+import com.example.ui.screens.FlashcardDeckContent
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.NoteReaderScreen
+import com.example.ui.screens.QuizAndResultHost
+import com.example.ui.screens.TopicSetsScreen
+import com.example.ui.theme.VijetaTheme
+import com.example.ui.viewmodel.ActiveQuizUiState
+import com.example.ui.viewmodel.RevisionProgress
+import com.example.ui.viewmodel.SubjectAnalytics
+import com.example.ui.viewmodel.TopicAnalytics
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class VijetaUserFlowsTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var db: VijetaDatabase
+    private lateinit var repo: ContentRepository
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, VijetaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repo = ContentRepository(context, db)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun jsonCompatibility_normalizesAliases_validatesMcqRules_andPreservesSpecialTopics() {
+        // 1. Notes format + aliases + Current Affairs preservation
+        val notesJson = """
+            [
+              {"title_hi":"राजस्थान विधान सभा","content_hi":"कुल 200 सीटें हैं।","title_en":"","content_en":"","subjectId":"polity","isCurrentAffairs":false},
+              {"title_hi":"रिफाइनरी परियोजना","content_hi":"पचपदरा बाड़मेर में।","title_en":"","content_en":"","subjectId":"economy","isCurrentAffairs":false},
+              {"title_hi":"","content_hi":"","title_en":"General Fact","content_en":"Fallback content","subjectId":"general_knowledge","isCurrentAffairs":true}
+            ]
+        """.trimIndent()
+        val notesPreview = repo.validateAndParseJsonText(notesJson, "notes.json", importType = ImportType.NOTES)
+        assertEquals(3, notesPreview.validNotes.size)
+        assertEquals(0, notesPreview.invalidCount)
+        assertEquals("rajvyavastha", notesPreview.validNotes[0].subjectId)
+        assertEquals("arthvyavastha", notesPreview.validNotes[1].subjectId)
+        assertEquals("samanya_gyan", notesPreview.validNotes[2].subjectId)
+        assertEquals("General Fact", notesPreview.validNotes[2].titleHi)
+        assertTrue(notesPreview.validNotes[2].isCurrentAffairs)
+
+        // 2. Flashcards format
+        val cardsJson = """
+            [
+              {"front_hi":"राजस्थान दिवस","back_hi":"30 मार्च","front_en":"","back_en":"","subjectId":"history"}
+            ]
+        """.trimIndent()
+        val cardsPreview = repo.validateAndParseJsonText(cardsJson, "cards.json", importType = ImportType.FLASHCARDS)
+        assertEquals(1, cardsPreview.validFlashcards.size)
+        assertEquals("itihas", cardsPreview.validFlashcards[0].subjectId)
+        assertEquals("30 मार्च", cardsPreview.validFlashcards[0].backHi)
+
+        // 3. MCQs format: valid + options_en fallback + slash topic + invalid options/index
+        val specialTopic = "राजस्थान की नदियाँ / झीलें (खारे व मीठे पानी की) & बाँध"
+        val mcqsJson = """
+            [
+              {
+                "question_hi":"सांभर झील किस जिले समूह में है?",
+                "options_hi":["जयपुर/अजमेर/नागौर","उदयपुर","कोटा","जालौर"],
+                "correctIndex":0,
+                "explanation_hi":"सांभर भारत की सबसे बड़ी खारे पानी की अंतःस्थलीय झील है।",
+                "subjectId":"bhugol",
+                "topic_hi":"$specialTopic",
+                "question_en":"","options_en":[],"explanation_en":""
+              },
+              {
+                "question_hi":"रंगमहल सभ्यता कहाँ स्थित है?",
+                "options_hi":[],
+                "correctIndex":2,
+                "explanation_hi":"",
+                "subjectId":"history",
+                "topic_hi":"सभ्यताएँ",
+                "question_en":"Rangmahal site?",
+                "options_en":["Jaipur","Udaipur","Hanumangarh","Kota"],
+                "explanation_en":"Located on Ghaggar bank."
+              },
+              {
+                "question_hi":"केवल तीन विकल्प वाला अमान्य प्रश्न",
+                "options_hi":["अ","ब","स"],
+                "correctIndex":1,
+                "subjectId":"itihas",
+                "topic_hi":"अमान्य"
+              },
+              {
+                "question_hi":"अमान्य correctIndex वाला प्रश्न",
+                "options_hi":["अ","ब","स","द"],
+                "correctIndex":4,
+                "subjectId":"itihas",
+                "topic_hi":"अमान्य"
+              }
+            ]
+        """.trimIndent()
+        val mcqPreview = repo.validateAndParseJsonText(mcqsJson, "mcqs.json", importType = ImportType.MCQS)
+        assertEquals(2, mcqPreview.validMcqs.size)
+        assertEquals(2, mcqPreview.invalidCount)
+        assertEquals(specialTopic, mcqPreview.validMcqs[0].topicHi)
+        assertEquals("Hanumangarh", mcqPreview.validMcqs[1].option2Hi)
+        assertEquals("Located on Ghaggar bank.", mcqPreview.validMcqs[1].explanationHi)
+
+        // 4. Safe URL encoding round-trip preserving slashes and special characters
+        val encoded = Taxonomy.encodeTopicParam(specialTopic)
+        assertFalse(encoded.contains("/"))
+        assertEquals(specialTopic, Taxonomy.decodeTopicParam(encoded))
+    }
+
+    @Test
+    fun practiceSets_splitsInto25AndSmallerFinalSet_andFiltersAiOnlyTopics() = runTest {
+        val specialTopic = "मेवाड़ / मारवाड़ इतिहास (1857-1949)"
+        val mcqs = (0 until 55).map { idx ->
+            McqEntity(
+                id = "test_m_$idx",
+                questionHi = "राजस्थान इतिहास प्रश्न क्रमांक $idx?",
+                option0Hi = "विकल्प 1",
+                option1Hi = "विकल्प 2",
+                option2Hi = "विकल्प 3",
+                option3Hi = "विकल्प 4",
+                correctIndex = idx % 4,
+                explanationHi = "व्याख्या $idx",
+                subjectId = "itihas",
+                topicHi = specialTopic,
+                isAiGenerated = idx >= 50,
+                stemHash = "hash_$idx",
+                createdAt = 1000L + idx
+            )
+        }
+        db.mcqDao().upsertAll(mcqs)
+
+        val set0 = repo.getMcqSet("itihas", specialTopic, setIndex = 0, setSize = 25)
+        val set1 = repo.getMcqSet("itihas", specialTopic, setIndex = 1, setSize = 25)
+        val set2 = repo.getMcqSet("itihas", specialTopic, setIndex = 2, setSize = 25)
+        assertEquals(25, set0.size)
+        assertEquals(25, set1.size)
+        assertEquals(5, set2.size)
+
+        val allTopics = repo.observeMcqTopics("itihas", aiOnly = false).first()
+        assertEquals(1, allTopics.size)
+        assertEquals(55, allTopics[0].totalCount)
+
+        val aiTopics = repo.observeMcqTopics("itihas", aiOnly = true).first()
+        assertEquals(1, aiTopics.size)
+        assertEquals(5, aiTopics[0].totalCount)
+
+        val mix = repo.getRandomMixMcqs("itihas", limit = 25, aiOnly = false)
+        assertEquals(25, mix.size)
+    }
+
+    @Test
+    fun bundledAssets_seedCleanlyAndRespectFeatureFlags() = runTest {
+        assertFalse(FeatureFlags.ENABLE_CURRENT_AFFAIRS)
+        assertFalse(FeatureFlags.ENABLE_POST_QUIZ_INTERSTITIAL)
+
+        repo.ensureSeeded()
+        val inventories = repo.observeSubjectInventories().first()
+        assertEquals(6, inventories.size)
+        assertTrue(inventories.sumOf { it.notesCount } > 900)
+        assertTrue(inventories.sumOf { it.flashcardsCount } > 1000)
+        assertTrue(inventories.sumOf { it.mcqsCount } > 6000)
+    }
+
+    @Test
+    fun practiceTopicSetsUi_creates25AndRemainderSets_andFiltersAttemptedUnattempted() {
+        val topic = TopicCountRow("मेवाड़ / मारवाड़ इतिहास", 55)
+        val completed = listOf(
+            QuizAttempt(
+                id = "done_0",
+                subjectId = "itihas",
+                topicHi = "मेवाड़ / मारवाड़ इतिहास",
+                setIndex = 0L,
+                mode = "SET",
+                questionIds = List(25) { "q$it" },
+                correctCount = 20L,
+                status = "COMPLETED"
+            )
+        )
+        var launchedSet = -1
+
+        composeRule.setContent {
+            VijetaTheme {
+                TopicSetsScreen(
+                    subjectId = "itihas",
+                    topic = topic,
+                    aiOnly = false,
+                    completedAttempts = completed,
+                    onBack = {},
+                    onStartSet = { launchedSet = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("सेट 1 — 25 प्रश्न").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 2 — 25 प्रश्न").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 3 — 5 प्रश्न").assertIsDisplayed()
+
+        // Filter to Attempted only -> shows Set 1 only
+        composeRule.onNodeWithTag("set_filter_ATTEMPTED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("सेट 1 — 25 प्रश्न").assertIsDisplayed()
+        composeRule.onNodeWithTag("start_set_0").performClick()
+        assertEquals(0, launchedSet)
+
+        // Filter to Unattempted -> shows Set 2 & Set 3
+        composeRule.onNodeWithTag("set_filter_UNATTEMPTED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("सेट 2 — 25 प्रश्न").assertIsDisplayed()
+        composeRule.onNodeWithText("सेट 3 — 5 प्रश्न").assertIsDisplayed()
+    }
+
+    @Test
+    fun quizAndResultUi_rendersPaletteStatesAndInstantExplanationsWithFilters() {
+        val sampleMcqs = listOf(
+            McqEntity("q1", "राजस्थान का राज्य पक्षी कौन-सा है?", "मोर", "गोडावण", "सारस", "कबूतर", 1, "गोडावण राज्य पक्षी है।", "samanya_gyan", "प्रतीक चिह्न"),
+            McqEntity("q2", "अरावली की सर्वोच्च चोटी?", "गुरु शिखर", "सेर", "जरगा", "अचलगढ़", 0, "गुरु शिखर 1722 मी. है।", "bhugol", "भौतिक प्रदेश"),
+            McqEntity("q3", "हल्दीघाटी युद्ध कब हुआ?", "1576", "1527", "1544", "1582", 0, "18 जून 1576।", "itihas", "मेवाड़")
+        )
+
+        var selectedOptRecorded: Pair<String, Int>? = null
+        val activeState = ActiveQuizUiState(
+            attempt = QuizAttempt(id = "att_1", subjectId = "samanya_gyan", topicHi = "मिश्रित", questionIds = listOf("q1", "q2", "q3")),
+            mcqs = sampleMcqs,
+            currentIndex = 0,
+            answers = mapOf("q1" to 1),
+            markedIds = setOf("q2"),
+            visitedIds = setOf("q1", "q2"),
+            remainingSeconds = 120
+        )
+
+        composeRule.setContent {
+            VijetaTheme {
+                QuizAndResultHost(
+                    quizState = activeState,
+                    bookmarks = emptyList(),
+                    onSelectAnswer = { id, opt -> selectedOptRecorded = id to opt },
+                    onToggleMark = {},
+                    onGoToQuestion = {},
+                    onSaveAndNext = {},
+                    onSubmitQuiz = {},
+                    onToggleBookmark = { _, _, _, _, _ -> },
+                    onExit = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Q1. राजस्थान का राज्य पक्षी कौन-सा है?").assertIsDisplayed()
+        composeRule.onNodeWithTag("quiz_option_1").performClick()
+        assertEquals("q1" to 1, selectedOptRecorded)
+
+        // Open palette and verify Answered, Marked, Visited-Unanswered, and Unvisited legend items
+        composeRule.onNodeWithTag("quiz_palette_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("उत्तरित").assertIsDisplayed()
+        composeRule.onAllNodesWithText("समीक्षा").onLast().assertIsDisplayed()
+        composeRule.onNodeWithText("अनुत्तरित").assertIsDisplayed()
+        composeRule.onNodeWithText("अदेखा").assertIsDisplayed()
+    }
+
+    @Test
+    fun instantResultsUi_showsScoreBreakdownWeakTopicsAndExplanationFilters() {
+        val sampleMcqs = listOf(
+            McqEntity("q1", "सही उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 0, "व्याख्या 1", "itihas", "मेवाड़"),
+            McqEntity("q2", "गलत उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 1, "व्याख्या 2", "bhugol", "नदियाँ")
+        )
+        val completed = QuizAttempt(
+            id = "att_done",
+            subjectId = "itihas",
+            topicHi = "मिश्रित",
+            questionIds = listOf("q1", "q2"),
+            answers = mapOf("q1" to 0L, "q2" to 2L),
+            status = "COMPLETED",
+            score = 1L,
+            correctCount = 1L,
+            incorrectCount = 1L,
+            skippedCount = 0L,
+            timeConsumedSeconds = 95L
+        )
+        val resultState = ActiveQuizUiState(
+            attempt = completed,
+            mcqs = sampleMcqs,
+            currentIndex = 0,
+            answers = mapOf("q1" to 0, "q2" to 2),
+            markedIds = emptySet(),
+            visitedIds = setOf("q1", "q2"),
+            remainingSeconds = 25,
+            completedAttempt = completed
+        )
+        val bookmarks = listOf(
+            BookmarkRecord(id = "MCQ_q1", userId = "u1", itemType = "MCQ", itemId = "q1", subjectId = "itihas", topicHi = "मेवाड़", titlePreview = "सही उत्तर")
+        )
+
+        composeRule.setContent {
+            VijetaTheme {
+                QuizAndResultHost(
+                    quizState = resultState,
+                    bookmarks = bookmarks,
+                    onSelectAnswer = { _, _ -> },
+                    onToggleMark = {},
+                    onGoToQuestion = {},
+                    onSaveAndNext = {},
+                    onSubmitQuiz = {},
+                    onToggleBookmark = { _, _, _, _, _ -> },
+                    onExit = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("50%").assertIsDisplayed()
+        composeRule.onNodeWithText("01:35").assertIsDisplayed()
+        composeRule.onNodeWithText("सुधार के क्षेत्र (कमजोर टॉपिक): नदियाँ (1 गलत)").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasTestTag("solution_filter_WRONG"))
+        composeRule.onNodeWithTag("solution_filter_WRONG").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("1. गलत उत्तर वाला प्रश्न?"))
+        composeRule.onNodeWithText("1. गलत उत्तर वाला प्रश्न?").assertIsDisplayed()
+        composeRule.onNodeWithText("व्याख्या: व्याख्या 2").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasTestTag("solution_filter_SAVED"))
+        composeRule.onNodeWithTag("solution_filter_SAVED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("1. सही उत्तर वाला प्रश्न?"))
+        composeRule.onNodeWithText("1. सही उत्तर वाला प्रश्न?").assertIsDisplayed()
+    }
+
+    @Test
+    fun notesReaderUi_displaysExamUpdateBadgeFontControlsAndBookmark() {
+        val note = NoteEntity(
+            id = "n_exam_1",
+            titleHi = "कालीबंगा उत्खनन तथ्य",
+            contentHi = "कालीबंगा हनुमानगढ़ जिले में घग्घर नदी के किनारे स्थित है।",
+            subjectId = "itihas",
+            topicHi = "प्राचीन सभ्यताएँ",
+            isAutoAddedFromExam = true,
+            examSource = "RAS Pre 2024"
+        )
+        var fontDeltaCalls = 0
+        var bookmarkToggled = false
+
+        composeRule.setContent {
+            VijetaTheme {
+                NoteReaderScreen(
+                    note = note,
+                    fontSizeSp = 17f,
+                    isBookmarked = false,
+                    onDecreaseFont = { fontDeltaCalls-- },
+                    onIncreaseFont = { fontDeltaCalls++ },
+                    onToggleBookmark = { bookmarkToggled = true },
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("नया परीक्षा तथ्य").assertIsDisplayed()
+        composeRule.onNodeWithText("कालीबंगा उत्खनन तथ्य").assertIsDisplayed()
+        composeRule.onNodeWithText("स्रोत परीक्षा: RAS Pre 2024").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("font_increase_button").performClick()
+        composeRule.onNodeWithTag("font_decrease_button").performClick()
+        composeRule.onNodeWithTag("note_bookmark_button").performClick()
+        assertEquals(0, fontDeltaCalls)
+        assertTrue(bookmarkToggled)
+    }
+
+    @Test
+    fun flashcardDeckUi_flipsShufflesNavigatesAndRecordsReviews() {
+        val cards = listOf(
+            FlashcardEntity("fc1", "राजस्थान दिवस कब मनाया जाता है?", "30 मार्च", subjectId = "itihas"),
+            FlashcardEntity("fc2", "राजस्थान का राज्य वृक्ष?", "खेजड़ी", subjectId = "samanya_gyan")
+        )
+        val reviews = mapOf(
+            "fc2" to FlashcardReview(id = "fc2", userId = "u1", cardId = "fc2", subjectId = "samanya_gyan", reviewState = "MASTERED", nextReviewEpochMs = System.currentTimeMillis() + 86_400_000L)
+        )
+        var lastReviewRecorded: Pair<String, Boolean>? = null
+
+        composeRule.setContent {
+            VijetaTheme {
+                FlashcardDeckContent(
+                    rawCards = cards,
+                    reviewMap = reviews,
+                    selectedSubjectId = "",
+                    onSelectSubject = {},
+                    onReview = { card, mastered -> lastReviewRecorded = card.id to mastered }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("राजस्थान दिवस कब मनाया जाता है?").assertIsDisplayed()
+
+        // Flip 3D card and verify back content
+        composeRule.onNodeWithTag("flashcard_surface").performClick()
+        composeRule.mainClock.advanceTimeBy(400L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("30 मार्च").assertIsDisplayed()
+
+        // Record Revise Again -> advances to card 2
+        composeRule.onNodeWithTag("flashcard_again_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("fc1" to false, lastReviewRecorded)
+        composeRule.onNodeWithText("2 / 2").assertIsDisplayed()
+
+        // Go back to card 1 & Got It
+        composeRule.onNodeWithTag("flashcard_prev_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithTag("flashcard_mastered_button").performClick()
+        assertEquals("fc1" to true, lastReviewRecorded)
+
+        // Filter Due only -> fc2 is future mastered, so only fc1 remains
+        composeRule.onNodeWithTag("flashcard_due_filter").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1 / 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun homeAnalyticsUi_displaysStatsResumeRevisionProgressAndSixSubjects() {
+        val inventories = Taxonomy.SUBJECTS.map {
+            SubjectInventory(it.id, it.titleHi, it.shortTitleHi, it.subtitleHi, 100, 150, 500)
+        }
+        val unfinished = QuizAttempt(
+            id = "att_resume",
+            subjectId = "itihas",
+            topicHi = "सभ्यताएँ",
+            questionIds = listOf("m1", "m2", "m3"),
+            answers = mapOf("m1" to 0L),
+            remainingSeconds = 180L,
+            status = "IN_PROGRESS"
+        )
+        val revision = RevisionProgress(
+            mistakeCorrectedCount = 3,
+            mistakePendingCount = 2,
+            flashcardMasteredCount = 12,
+            flashcardAgainCount = 4
+        )
+        val mistakes = listOf(
+            MistakeRecord(id = "m1", userId = "u1", mcqId = "m1", subjectId = "itihas", topicHi = "सभ्यताएँ", status = "WRONG"),
+            MistakeRecord(id = "m2", userId = "u1", mcqId = "m2", subjectId = "bhugol", topicHi = "नदियाँ", status = "WRONG")
+        )
+
+        composeRule.setContent {
+            VijetaTheme {
+                HomeScreen(
+                    userProfile = UserProfile(userId = "u1", displayName = "टेस्ट अभ्यर्थी", totalSolved = 40L, totalCorrect = 32L),
+                    isAdmin = false,
+                    subjectInventories = inventories,
+                    unfinishedAttempt = unfinished,
+                    completedAttempts = emptyList(),
+                    mistakes = mistakes,
+                    subjectAnalytics = listOf(SubjectAnalytics("itihas", "राजस्थान का इतिहास", 40, 32, 80)),
+                    topicAnalytics = listOf(TopicAnalytics("itihas", "सभ्यताएँ", 20, 16, 80)),
+                    revisionProgress = revision,
+                    onResumeAttempt = {},
+                    onStartMistakeRevision = {},
+                    onSubjectClick = {},
+                    onOpenAttemptResult = {},
+                    onOpenAdmin = {},
+                    onSignOut = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("40").assertIsDisplayed()
+        composeRule.onNodeWithText("80%").assertIsDisplayed()
+        composeRule.onNodeWithText("3/5").assertIsDisplayed()
+        composeRule.onNodeWithTag("resume_last_test_button").assertIsDisplayed()
+
+        // Scroll Home LazyColumn to verify 6-subject grid renders cleanly
+        composeRule.onNodeWithTag("home_lazy_column")
+            .performScrollToNode(hasTestTag("subject_card_samanya_gyan"))
+        composeRule.onNodeWithTag("subject_card_samanya_gyan").assertIsDisplayed()
+
+        // Scroll back up to open Analytics Dialog
+        composeRule.onNodeWithTag("home_lazy_column")
+            .performScrollToNode(hasTestTag("open_analytics_button"))
+        composeRule.onNodeWithTag("open_analytics_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("analytics_lazy_column")
+            .performScrollToNode(hasText("पुनरावृत्ति प्रगति (Revision Progress)"))
+        composeRule.onNodeWithText("गलत प्रश्न सुधारे गए: 3 / 5 (60%)").assertIsDisplayed()
+        composeRule.onNodeWithText("फ्लैशकार्ड याद हुए: 12 • दोहराना शेष: 4").assertIsDisplayed()
+    }
+}

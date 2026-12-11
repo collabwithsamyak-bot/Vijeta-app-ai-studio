@@ -1,0 +1,430 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        ('email_verified' in request.auth.token &&
+         request.auth.token.email_verified == true &&
+         'email' in request.auth.token &&
+         request.auth.token.email == 'its4samyak@gmail.com')
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSubjectId(s) {
+      return s in ['itihas', 'bhugol', 'kala_sanskriti', 'rajvyavastha', 'arthvyavastha', 'samanya_gyan'];
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.userId == uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        data.totalSolved is int && data.totalSolved >= 0 && data.totalSolved <= 1000000 &&
+        data.totalCorrect is int && data.totalCorrect >= 0 && data.totalCorrect <= data.totalSolved &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAdminMarker(data) {
+      return data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidQuizAttempt(data, uid) {
+      return data.userId == uid &&
+        isValidSubjectId(data.subjectId) &&
+        data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
+        (!('setIndex' in data) || (data.setIndex is int && data.setIndex >= 0 && data.setIndex <= 1000)) &&
+        data.mode in ['SET', 'MIX', 'MISTAKES', 'AI_NEW'] &&
+        data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 100 &&
+        data.questionIds[0] is string &&
+        data.answers is map && data.answers.size() <= 100 &&
+        data.markedIds is list && data.markedIds.size() <= 100 &&
+        (data.markedIds.size() == 0 || data.markedIds[0] is string) &&
+        data.currentIndex is int && data.currentIndex >= 0 && data.currentIndex < data.questionIds.size() &&
+        data.remainingSeconds is int && data.remainingSeconds >= 0 && data.remainingSeconds <= 14400 &&
+        data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 14400 &&
+        data.status in ['IN_PROGRESS', 'COMPLETED'] &&
+        data.score is int && data.score >= 0 && data.score <= 1000 &&
+        data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 100 &&
+        data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 100 &&
+        data.skippedCount is int && data.skippedCount >= 0 && data.skippedCount <= 100 &&
+        data.timeConsumedSeconds is int && data.timeConsumedSeconds >= 0 && data.timeConsumedSeconds <= 14400 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt) &&
+        (!('completedAt' in data) || isValidTimestamp(data.completedAt));
+    }
+
+    function isValidMistakeRecord(data, uid) {
+      return data.userId == uid &&
+        data.mcqId is string && data.mcqId.size() >= 1 && data.mcqId.size() <= 128 &&
+        isValidSubjectId(data.subjectId) &&
+        data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
+        data.wrongCount is int && data.wrongCount >= 1 && data.wrongCount <= 10000 &&
+        data.lastSelectedIndex is int && data.lastSelectedIndex >= -1 && data.lastSelectedIndex <= 3 &&
+        data.status in ['WRONG', 'CORRECTED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBookmarkRecord(data, uid) {
+      return data.userId == uid &&
+        data.itemType in ['MCQ', 'NOTE'] &&
+        data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128 &&
+        isValidSubjectId(data.subjectId) &&
+        data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
+        data.titlePreview is string && data.titlePreview.size() >= 1 && data.titlePreview.size() <= 300 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidFlashcardReview(data, uid) {
+      return data.userId == uid &&
+        data.cardId is string && data.cardId.size() >= 1 && data.cardId.size() <= 128 &&
+        isValidSubjectId(data.subjectId) &&
+        data.reviewState in ['AGAIN', 'MASTERED'] &&
+        data.repetitionCount is int && data.repetitionCount >= 0 && data.repetitionCount <= 100000 &&
+        data.easeFactor is number && data.easeFactor >= 1.0 && data.easeFactor <= 5.0 &&
+        data.intervalDays is int && data.intervalDays >= 0 && data.intervalDays <= 36500 &&
+        data.nextReviewEpochMs is int && data.nextReviewEpochMs >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPublishedContent(data) {
+      return data.contentType in ['NOTE', 'MCQ'] &&
+        isValidSubjectId(data.subjectId) &&
+        data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
+        data.status in ['APPROVED', 'ARCHIVED'] &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 120 &&
+        data.isAutoAddedFromExam is bool &&
+        data.isAiGenerated is bool &&
+        data.isCurrentAffairs is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        (!('titleHi' in data) || (data.titleHi is string && data.titleHi.size() <= 500)) &&
+        (!('contentHi' in data) || (data.contentHi is string && data.contentHi.size() <= 20000)) &&
+        (!('questionHi' in data) || (data.questionHi is string && data.questionHi.size() <= 2000)) &&
+        (!('optionsHi' in data) || (data.optionsHi is list && data.optionsHi.size() <= 4 && (data.optionsHi.size() == 0 || data.optionsHi[0] is string))) &&
+        (!('correctIndex' in data) || (data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3)) &&
+        (!('explanationHi' in data) || (data.explanationHi is string && data.explanationHi.size() <= 10000)) &&
+        (!('examSource' in data) || (data.examSource is string && data.examSource.size() <= 200)) &&
+        (!('difficulty' in data) || (data.difficulty is string && data.difficulty.size() <= 40)) &&
+        (!('pageRef' in data) || (data.pageRef is string && data.pageRef.size() <= 100)) &&
+        (!('blueprintId' in data) || (data.blueprintId is string && data.blueprintId.size() <= 128)) &&
+        (!('stemHash' in data) || (data.stemHash is string && data.stemHash.size() <= 128)) &&
+        (data.contentType != 'MCQ' || (
+          'questionHi' in data && data.questionHi is string && data.questionHi.size() >= 3 &&
+          'optionsHi' in data && data.optionsHi is list && data.optionsHi.size() == 4 &&
+          'correctIndex' in data && data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3
+        )) &&
+        (data.contentType != 'NOTE' || (
+          'titleHi' in data && data.titleHi is string && data.titleHi.size() >= 1 &&
+          'contentHi' in data && data.contentHi is string && data.contentHi.size() >= 1
+        )) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAiExamJob(data) {
+      return data.examName is string && data.examName.size() >= 1 && data.examName.size() <= 160 &&
+        data.examYear is string && data.examYear.size() >= 1 && data.examYear.size() <= 20 &&
+        data.paperShift is string && data.paperShift.size() <= 100 &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 200 &&
+        data.inputType in ['TEXT', 'JSON', 'IMAGE', 'PDF'] &&
+        data.status in ['QUEUED', 'PROCESSING', 'REVIEW_REQUIRED', 'COMPLETED', 'FAILED'] &&
+        data.extractedCount is int && data.extractedCount >= 0 && data.extractedCount <= 10000 &&
+        (!('progressPct' in data) || (data.progressPct is int && data.progressPct >= 0 && data.progressPct <= 100)) &&
+        (!('stageMessage' in data) || (data.stageMessage is string && data.stageMessage.size() <= 300)) &&
+        (!('paperHash' in data) || (data.paperHash is string && data.paperHash.size() <= 128)) &&
+        (!('attemptCount' in data) || (data.attemptCount is int && data.attemptCount >= 1 && data.attemptCount <= 100)) &&
+        (!('failureLog' in data) || (data.failureLog is string && data.failureLog.size() <= 4000)) &&
+        (!('localStagingId' in data) || (data.localStagingId is string && data.localStagingId.size() <= 128)) &&
+        (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 1000)) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAiBlueprint(data) {
+      return data.version is int && data.version >= 1 && data.version <= 10000 &&
+        data.examName is string && data.examName.size() >= 1 && data.examName.size() <= 160 &&
+        data.examYear is string && data.examYear.size() >= 1 && data.examYear.size() <= 20 &&
+        data.status in ['PENDING', 'APPROVED', 'ARCHIVED'] &&
+        data.directFactualPct is int && data.directFactualPct >= 0 && data.directFactualPct <= 100 &&
+        data.statementBasedPct is int && data.statementBasedPct >= 0 && data.statementBasedPct <= 100 &&
+        data.assertionReasonPct is int && data.assertionReasonPct >= 0 && data.assertionReasonPct <= 100 &&
+        data.matchFollowingPct is int && data.matchFollowingPct >= 0 && data.matchFollowingPct <= 100 &&
+        data.chronologicalPct is int && data.chronologicalPct >= 0 && data.chronologicalPct <= 100 &&
+        (!('easyPct' in data) || (data.easyPct is int && data.easyPct >= 0 && data.easyPct <= 100)) &&
+        (!('mediumPct' in data) || (data.mediumPct is int && data.mediumPct >= 0 && data.mediumPct <= 100)) &&
+        (!('hardPct' in data) || (data.hardPct is int && data.hardPct >= 0 && data.hardPct <= 100)) &&
+        data.difficultySummary is string && data.difficultySummary.size() <= 1000 &&
+        data.trapPatterns is string && data.trapPatterns.size() <= 2000 &&
+        data.topicWeightage is string && data.topicWeightage.size() <= 2000 &&
+        data.repeatedConcepts is string && data.repeatedConcepts.size() <= 2000 &&
+        data.confidenceLevel is string && data.confidenceLevel.size() <= 60 &&
+        data.sourcePaper is string && data.sourcePaper.size() <= 200 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAiReviewItem(data) {
+      return data.itemType in ['NOTE_GAP', 'AI_MCQ', 'EXTRACTED_MCQ'] &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        isValidSubjectId(data.subjectId) &&
+        data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
+        data.uncertain is bool &&
+        (!('titleHi' in data) || (data.titleHi is string && data.titleHi.size() <= 500)) &&
+        (!('contentHi' in data) || (data.contentHi is string && data.contentHi.size() <= 20000)) &&
+        (!('questionHi' in data) || (data.questionHi is string && data.questionHi.size() <= 2000)) &&
+        (!('optionsHi' in data) || (data.optionsHi is list && data.optionsHi.size() <= 4 && (data.optionsHi.size() == 0 || data.optionsHi[0] is string))) &&
+        (!('correctIndex' in data) || (data.correctIndex is int && data.correctIndex >= -1 && data.correctIndex <= 3)) &&
+        (!('explanationHi' in data) || (data.explanationHi is string && data.explanationHi.size() <= 10000)) &&
+        (!('examSource' in data) || (data.examSource is string && data.examSource.size() <= 200)) &&
+        (!('questionType' in data) || (data.questionType is string && data.questionType.size() <= 60)) &&
+        (!('difficulty' in data) || (data.difficulty is string && data.difficulty.size() <= 40)) &&
+        (!('pageRef' in data) || (data.pageRef is string && data.pageRef.size() <= 100)) &&
+        (!('blueprintId' in data) || (data.blueprintId is string && data.blueprintId.size() <= 128)) &&
+        (!('stemHash' in data) || (data.stemHash is string && data.stemHash.size() <= 128)) &&
+        (!('sourceNoteIds' in data) || (data.sourceNoteIds is list && data.sourceNoteIds.size() <= 20 && (data.sourceNoteIds.size() == 0 || data.sourceNoteIds[0] is string))) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.actorUid is string && data.actorUid == request.auth.uid &&
+        data.actorEmail is string && data.actorEmail.size() <= 200 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
+        data.targetCollection is string && data.targetCollection.size() >= 1 && data.targetCollection.size() <= 120 &&
+        data.details is string && data.details.size() <= 1000 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAdminImportJob(data) {
+      return data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 260 &&
+        data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 1073741824 &&
+        data.sha256Checksum is string && data.sha256Checksum.size() >= 1 && data.sha256Checksum.size() <= 128 &&
+        data.importType in ['NOTES', 'FLASHCARDS', 'MCQS'] &&
+        data.totalRecords is int && data.totalRecords >= 0 && data.totalRecords <= 1000000 &&
+        data.processedRecords is int && data.processedRecords >= 0 && data.processedRecords <= 1000000 &&
+        data.importedCount is int && data.importedCount >= 0 && data.importedCount <= 1000000 &&
+        data.failedCount is int && data.failedCount >= 0 && data.failedCount <= 1000000 &&
+        data.skippedDuplicates is int && data.skippedDuplicates >= 0 && data.skippedDuplicates <= 1000000 &&
+        data.currentBatch is int && data.currentBatch >= 0 && data.currentBatch <= 10000 &&
+        data.totalBatches is int && data.totalBatches >= 0 && data.totalBatches <= 10000 &&
+        data.replaceCollection is bool &&
+        data.status in ['READING', 'VALIDATING', 'READY', 'PROCESSING', 'PAUSED', 'PARTIAL_FAILURE', 'COMPLETED', 'FAILED'] &&
+        data.errorSummary is string && data.errorSummary.size() <= 2000 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'totalSolved', 'totalCorrect', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'totalSolved', 'totalCorrect', 'createdAt', 'updatedAt']) &&
+        incoming().totalSolved == 0 &&
+        incoming().totalCorrect == 0 &&
+        isValidUserProfile(incoming(), userId);
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'totalSolved', 'totalCorrect', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /quiz_attempts/{attemptId} {
+        allow get: if isValidId(attemptId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+          isValidId(attemptId) &&
+          incoming().status == 'IN_PROGRESS' &&
+          incoming().keys().hasAll(['userId', 'subjectId', 'topicHi', 'mode', 'questionIds', 'answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'durationSeconds', 'status', 'score', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'subjectId', 'topicHi', 'setIndex', 'mode', 'questionIds', 'answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'durationSeconds', 'status', 'score', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'createdAt', 'updatedAt', 'completedAt']) &&
+          isValidQuizAttempt(incoming(), userId);
+
+        allow update: if (isOwner(userId) || isAdmin()) &&
+          isValidId(attemptId) &&
+          isValidQuizAttempt(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (isAdmin() || (
+            existing().status == 'IN_PROGRESS' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'status', 'score', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'completedAt', 'updatedAt'])
+          ));
+
+        allow delete: if isValidId(attemptId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /mistakes/{mcqId} {
+        allow get: if isValidId(mcqId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+          isValidId(mcqId) &&
+          incoming().keys().hasAll(['userId', 'mcqId', 'subjectId', 'topicHi', 'wrongCount', 'lastSelectedIndex', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'mcqId', 'subjectId', 'topicHi', 'wrongCount', 'lastSelectedIndex', 'status', 'createdAt', 'updatedAt']) &&
+          isValidMistakeRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(mcqId) &&
+          isValidMistakeRecord(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().mcqId == existing().mcqId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['wrongCount', 'lastSelectedIndex', 'status', 'updatedAt']);
+
+        allow delete: if isValidId(mcqId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+          isValidId(bookmarkId) &&
+          incoming().keys().hasAll(['userId', 'itemType', 'itemId', 'subjectId', 'topicHi', 'titlePreview', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'itemType', 'itemId', 'subjectId', 'topicHi', 'titlePreview', 'createdAt']) &&
+          isValidBookmarkRecord(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /flashcard_reviews/{cardId} {
+        allow get: if isValidId(cardId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+          isValidId(cardId) &&
+          incoming().keys().hasAll(['userId', 'cardId', 'subjectId', 'reviewState', 'repetitionCount', 'easeFactor', 'intervalDays', 'nextReviewEpochMs', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'cardId', 'subjectId', 'reviewState', 'repetitionCount', 'easeFactor', 'intervalDays', 'nextReviewEpochMs', 'createdAt', 'updatedAt']) &&
+          isValidFlashcardReview(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(cardId) &&
+          isValidFlashcardReview(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().cardId == existing().cardId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['reviewState', 'repetitionCount', 'easeFactor', 'intervalDays', 'nextReviewEpochMs', 'updatedAt']);
+
+        allow delete: if isValidId(cardId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(userId) && isValidAdminMarker(incoming());
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /published_content/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && (existing().status == 'APPROVED' || isAdmin());
+      allow list: if isSignedIn() && (existing().status == 'APPROVED' || isAdmin());
+      allow create: if isAdmin() && isValidId(itemId) && isValidPublishedContent(incoming()) &&
+        incoming().keys().hasAll(['contentType', 'subjectId', 'topicHi', 'status', 'source', 'isAutoAddedFromExam', 'isAiGenerated', 'isCurrentAffairs', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['contentType', 'subjectId', 'topicHi', 'status', 'source', 'isAutoAddedFromExam', 'isAiGenerated', 'isCurrentAffairs', 'titleHi', 'contentHi', 'questionHi', 'optionsHi', 'correctIndex', 'explanationHi', 'examSource', 'difficulty', 'pageRef', 'blueprintId', 'stemHash', 'createdBy', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() && isValidId(itemId) && isValidPublishedContent(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /ai_exam_jobs/{jobId} {
+      allow get: if isAdmin() && isValidId(jobId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(jobId) && isValidAiExamJob(incoming()) &&
+        incoming().keys().hasAll(['examName', 'examYear', 'paperShift', 'source', 'inputType', 'status', 'extractedCount', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['examName', 'examYear', 'paperShift', 'source', 'inputType', 'status', 'extractedCount', 'progressPct', 'stageMessage', 'paperHash', 'attemptCount', 'failureLog', 'localStagingId', 'errorMessage', 'createdBy', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() && isValidId(jobId) && isValidAiExamJob(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(jobId);
+    }
+
+    match /ai_pattern_blueprints/{blueprintId} {
+      allow get: if isAdmin() && isValidId(blueprintId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(blueprintId) && isValidAiBlueprint(incoming()) &&
+        incoming().keys().hasAll(['version', 'examName', 'examYear', 'status', 'directFactualPct', 'statementBasedPct', 'assertionReasonPct', 'matchFollowingPct', 'chronologicalPct', 'difficultySummary', 'trapPatterns', 'topicWeightage', 'repeatedConcepts', 'confidenceLevel', 'sourcePaper', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['version', 'examName', 'examYear', 'status', 'directFactualPct', 'statementBasedPct', 'assertionReasonPct', 'matchFollowingPct', 'chronologicalPct', 'easyPct', 'mediumPct', 'hardPct', 'difficultySummary', 'trapPatterns', 'topicWeightage', 'repeatedConcepts', 'confidenceLevel', 'sourcePaper', 'createdBy', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() && isValidId(blueprintId) && isValidAiBlueprint(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(blueprintId);
+    }
+
+    match /ai_review_queue/{itemId} {
+      allow get: if isAdmin() && isValidId(itemId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidAiReviewItem(incoming()) &&
+        incoming().keys().hasAll(['itemType', 'status', 'subjectId', 'topicHi', 'uncertain', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['itemType', 'status', 'subjectId', 'topicHi', 'uncertain', 'titleHi', 'contentHi', 'questionHi', 'optionsHi', 'correctIndex', 'explanationHi', 'examSource', 'questionType', 'difficulty', 'pageRef', 'blueprintId', 'stemHash', 'sourceNoteIds', 'createdBy', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() && isValidId(itemId) && isValidAiReviewItem(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming()) &&
+        incoming().keys().hasAll(['actorUid', 'actorEmail', 'action', 'targetCollection', 'details', 'createdAt']) &&
+        incoming().keys().hasOnly(['actorUid', 'actorEmail', 'action', 'targetCollection', 'details', 'createdAt']);
+      allow update, delete: if false;
+    }
+
+    match /admin_import_jobs/{jobId} {
+      allow get: if isAdmin() && isValidId(jobId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(jobId) && isValidAdminImportJob(incoming()) &&
+        incoming().keys().hasAll(['filename', 'fileSizeBytes', 'sha256Checksum', 'importType', 'totalRecords', 'processedRecords', 'importedCount', 'failedCount', 'skippedDuplicates', 'currentBatch', 'totalBatches', 'replaceCollection', 'status', 'errorSummary', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['filename', 'fileSizeBytes', 'sha256Checksum', 'importType', 'totalRecords', 'processedRecords', 'importedCount', 'failedCount', 'skippedDuplicates', 'currentBatch', 'totalBatches', 'replaceCollection', 'status', 'errorSummary', 'createdBy', 'createdAt', 'updatedAt']);
+      allow update: if isAdmin() && isValidId(jobId) && isValidAdminImportJob(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdBy == existing().createdBy;
+      allow delete: if isAdmin() && isValidId(jobId);
+    }
+  }
+}

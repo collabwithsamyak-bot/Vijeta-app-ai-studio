@@ -1,0 +1,311 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner account profile and aggregate statistics",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Learner display name" },
+        "email": { "type": "string", "description": "Learner email" },
+        "photoUrl": { "type": "string", "description": "Profile avatar URL" },
+        "totalSolved": { "type": "integer", "description": "Total MCQs solved" },
+        "totalCorrect": { "type": "integer", "description": "Total MCQs answered correctly" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "displayName", "totalSolved", "totalCorrect", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-verified admin membership marker document",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Admin email" },
+        "grantedBy": { "type": "string", "description": "Admin UID who granted role" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "grantedBy", "createdAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Persistent active or completed quiz session",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "topicHi": { "type": "string" },
+        "setIndex": { "type": "integer" },
+        "mode": { "type": "string", "enum": ["SET", "MIX", "MISTAKES", "AI_NEW"] },
+        "questionIds": { "type": "array" },
+        "answers": { "type": "object" },
+        "markedIds": { "type": "array" },
+        "currentIndex": { "type": "integer" },
+        "remainingSeconds": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "status": { "type": "string", "enum": ["IN_PROGRESS", "COMPLETED"] },
+        "score": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "skippedCount": { "type": "integer" },
+        "timeConsumedSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subjectId", "topicHi", "mode", "questionIds", "answers", "markedIds", "currentIndex", "remainingSeconds", "durationSeconds", "status", "score", "correctCount", "incorrectCount", "skippedCount", "timeConsumedSeconds", "createdAt", "updatedAt"]
+    },
+    "MistakeRecord": {
+      "title": "MistakeRecord",
+      "description": "Incorrect MCQ tracking for mistake revision",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "mcqId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "topicHi": { "type": "string" },
+        "wrongCount": { "type": "integer" },
+        "lastSelectedIndex": { "type": "integer" },
+        "status": { "type": "string", "enum": ["WRONG", "CORRECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "mcqId", "subjectId", "topicHi", "wrongCount", "lastSelectedIndex", "status", "createdAt", "updatedAt"]
+    },
+    "BookmarkRecord": {
+      "title": "BookmarkRecord",
+      "description": "Bookmarked Note or MCQ",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "itemType": { "type": "string", "enum": ["MCQ", "NOTE"] },
+        "itemId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "topicHi": { "type": "string" },
+        "titlePreview": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "itemType", "itemId", "subjectId", "topicHi", "titlePreview", "createdAt"]
+    },
+    "FlashcardReview": {
+      "title": "FlashcardReview",
+      "description": "Spaced-repetition-ready flashcard review record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "cardId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "reviewState": { "type": "string", "enum": ["AGAIN", "MASTERED"] },
+        "repetitionCount": { "type": "integer" },
+        "easeFactor": { "type": "number" },
+        "intervalDays": { "type": "integer" },
+        "nextReviewEpochMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cardId", "subjectId", "reviewState", "repetitionCount", "easeFactor", "intervalDays", "nextReviewEpochMs", "createdAt", "updatedAt"]
+    },
+    "PublishedContent": {
+      "title": "PublishedContent",
+      "description": "Admin-approved notes and MCQs published from AI Exam Brain or bulk imports",
+      "type": "object",
+      "properties": {
+        "contentType": { "type": "string", "enum": ["NOTE", "MCQ"] },
+        "subjectId": { "type": "string" },
+        "topicHi": { "type": "string" },
+        "status": { "type": "string", "enum": ["APPROVED", "ARCHIVED"] },
+        "source": { "type": "string" },
+        "isAutoAddedFromExam": { "type": "boolean" },
+        "isAiGenerated": { "type": "boolean" },
+        "isCurrentAffairs": { "type": "boolean" },
+        "titleHi": { "type": "string" },
+        "contentHi": { "type": "string" },
+        "questionHi": { "type": "string" },
+        "optionsHi": { "type": "array" },
+        "correctIndex": { "type": "integer" },
+        "explanationHi": { "type": "string" },
+        "examSource": { "type": "string" },
+        "difficulty": { "type": "string" },
+        "pageRef": { "type": "string" },
+        "blueprintId": { "type": "string" },
+        "stemHash": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentType", "subjectId", "topicHi", "status", "source", "isAutoAddedFromExam", "isAiGenerated", "isCurrentAffairs", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AiExamJob": {
+      "title": "AiExamJob",
+      "description": "Persistent AI Exam Brain processing job",
+      "type": "object",
+      "properties": {
+        "examName": { "type": "string" },
+        "examYear": { "type": "string" },
+        "paperShift": { "type": "string" },
+        "source": { "type": "string" },
+        "inputType": { "type": "string", "enum": ["TEXT", "JSON", "IMAGE", "PDF"] },
+        "status": { "type": "string", "enum": ["QUEUED", "PROCESSING", "REVIEW_REQUIRED", "COMPLETED", "FAILED"] },
+        "extractedCount": { "type": "integer" },
+        "progressPct": { "type": "integer" },
+        "stageMessage": { "type": "string" },
+        "paperHash": { "type": "string" },
+        "attemptCount": { "type": "integer" },
+        "failureLog": { "type": "string" },
+        "localStagingId": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["examName", "examYear", "paperShift", "source", "inputType", "status", "extractedCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AiPatternBlueprint": {
+      "title": "AiPatternBlueprint",
+      "description": "Versioned exam pattern blueprint extracted by Gemini",
+      "type": "object",
+      "properties": {
+        "version": { "type": "integer" },
+        "examName": { "type": "string" },
+        "examYear": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "ARCHIVED"] },
+        "directFactualPct": { "type": "integer" },
+        "statementBasedPct": { "type": "integer" },
+        "assertionReasonPct": { "type": "integer" },
+        "matchFollowingPct": { "type": "integer" },
+        "chronologicalPct": { "type": "integer" },
+        "easyPct": { "type": "integer" },
+        "mediumPct": { "type": "integer" },
+        "hardPct": { "type": "integer" },
+        "difficultySummary": { "type": "string" },
+        "trapPatterns": { "type": "string" },
+        "topicWeightage": { "type": "string" },
+        "repeatedConcepts": { "type": "string" },
+        "confidenceLevel": { "type": "string" },
+        "sourcePaper": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["version", "examName", "examYear", "status", "directFactualPct", "statementBasedPct", "assertionReasonPct", "matchFollowingPct", "chronologicalPct", "difficultySummary", "trapPatterns", "topicWeightage", "repeatedConcepts", "confidenceLevel", "sourcePaper", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AiReviewItem": {
+      "title": "AiReviewItem",
+      "description": "Admin review queue item for knowledge gap notes, extracted MCQs, or AI-generated MCQs",
+      "type": "object",
+      "properties": {
+        "itemType": { "type": "string", "enum": ["NOTE_GAP", "AI_MCQ", "EXTRACTED_MCQ"] },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "subjectId": { "type": "string" },
+        "topicHi": { "type": "string" },
+        "uncertain": { "type": "boolean" },
+        "titleHi": { "type": "string" },
+        "contentHi": { "type": "string" },
+        "questionHi": { "type": "string" },
+        "optionsHi": { "type": "array" },
+        "correctIndex": { "type": "integer" },
+        "explanationHi": { "type": "string" },
+        "examSource": { "type": "string" },
+        "questionType": { "type": "string" },
+        "difficulty": { "type": "string" },
+        "pageRef": { "type": "string" },
+        "blueprintId": { "type": "string" },
+        "stemHash": { "type": "string" },
+        "sourceNoteIds": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemType", "status", "subjectId", "topicHi", "uncertain", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable admin operation audit trail",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetCollection": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "action", "targetCollection", "details", "createdAt"]
+    },
+    "AdminImportJob": {
+      "title": "AdminImportJob",
+      "description": "Persistent resumable large JSON bulk import job",
+      "type": "object",
+      "properties": {
+        "filename": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "sha256Checksum": { "type": "string" },
+        "importType": { "type": "string", "enum": ["NOTES", "FLASHCARDS", "MCQS"] },
+        "totalRecords": { "type": "integer" },
+        "processedRecords": { "type": "integer" },
+        "importedCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "skippedDuplicates": { "type": "integer" },
+        "currentBatch": { "type": "integer" },
+        "totalBatches": { "type": "integer" },
+        "replaceCollection": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["READING", "VALIDATING", "READY", "PROCESSING", "PAUSED", "PARTIAL_FAILURE", "COMPLETED", "FAILED"] },
+        "errorSummary": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["filename", "fileSizeBytes", "sha256Checksum", "importType", "totalRecords", "processedRecords", "importedCount", "failedCount", "skippedDuplicates", "currentBatch", "totalBatches", "replaceCollection", "status", "errorSummary", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Learner profile and cumulative stats"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Authorized administrator marker documents"
+    },
+    "/users/{userId}/quiz_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Per-user quiz sessions and history"
+    },
+    "/users/{userId}/mistakes/{mcqId}": {
+      "schema": { "$ref": "#/entities/MistakeRecord" },
+      "description": "Per-user incorrect MCQ revision bank"
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/BookmarkRecord" },
+      "description": "Per-user saved note and MCQ bookmarks"
+    },
+    "/users/{userId}/flashcard_reviews/{cardId}": {
+      "schema": { "$ref": "#/entities/FlashcardReview" },
+      "description": "Per-user flashcard SRS review records"
+    },
+    "/published_content/{itemId}": {
+      "schema": { "$ref": "#/entities/PublishedContent" },
+      "description": "Approved notes and MCQs synced to learners"
+    },
+    "/ai_exam_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/AiExamJob" },
+      "description": "Persistent AI exam paper extraction jobs"
+    },
+    "/ai_pattern_blueprints/{blueprintId}": {
+      "schema": { "$ref": "#/entities/AiPatternBlueprint" },
+      "description": "Versioned exam pattern blueprints"
+    },
+    "/ai_review_queue/{itemId}": {
+      "schema": { "$ref": "#/entities/AiReviewItem" },
+      "description": "Admin approval queue for AI suggestions"
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable admin action audit logs"
+    },
+    "/admin_import_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/AdminImportJob" },
+      "description": "Admin-only resumable bulk JSON import job state"
+    }
+  }
+}

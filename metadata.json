@@ -1,0 +1,6 @@
+{
+  "name": "Vijeta",
+  "description": "Hindi-first Rajasthan GK exam preparation platform with notes, flashcards, practice tests, analytics, and AI exam intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
