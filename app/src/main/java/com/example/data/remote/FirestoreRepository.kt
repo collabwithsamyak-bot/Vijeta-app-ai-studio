@@ -1,9 +1,10 @@
 package com.example.data.remote
 
+import android.annotation.SuppressLint
 import android.content.Context
-import com.example.R
 import com.example.core.OperationType
 import com.example.core.Taxonomy
+import com.example.core.ensureFirebaseInitialized
 import com.example.core.handleFirestoreError
 import com.example.data.local.ImportJobEntity
 import com.example.data.local.McqEntity
@@ -15,6 +16,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.firestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -26,29 +28,68 @@ import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 class FirestoreRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth?
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        db = resolveFirestoreOrNull(context),
+        auth = resolveAuthOrNull(context)
     )
+
+    companion object {
+        @SuppressLint("DiscouragedApi")
+        private fun resolveFirestoreOrNull(context: Context): FirebaseFirestore? {
+            if (!ensureFirebaseInitialized(context)) return null
+            return try {
+                val appCtx = context.applicationContext ?: context
+                val resId = appCtx.resources.getIdentifier(
+                    "firestore_database_id",
+                    "string",
+                    appCtx.packageName
+                )
+                val dbId = if (resId != 0) appCtx.getString(resId) else ""
+                if (dbId.isNotBlank()) FirebaseFirestore.getInstance(dbId) else Firebase.firestore
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun resolveAuthOrNull(context: Context): FirebaseAuth? {
+            if (!ensureFirebaseInitialized(context)) return null
+            return try {
+                Firebase.auth
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    val isFirebaseAvailable: Boolean
+        get() = db != null && auth != null
 
     private val estimate = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
+    private fun requireDb(): FirebaseFirestore {
+        return db ?: throw IllegalStateException("Firebase कॉन्फ़िगरेशन (google-services.json) आवश्यक है।")
+    }
+
+    private fun requireAuth(): FirebaseAuth {
+        return auth ?: throw IllegalStateException("Firebase कॉन्फ़िगरेशन (google-services.json) आवश्यक है।")
+    }
+
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        return auth?.currentUser?.uid
             ?: throw IllegalStateException("Google Sign-In आवश्यक है।")
     }
 
     suspend fun ensureUserProfile(): Result<Unit> {
-        val user = auth.currentUser
+        val firestore = db ?: return Result.success(Unit)
+        val user = auth?.currentUser
             ?: return Result.failure(IllegalStateException("उपयोगकर्ता साइन-इन नहीं है।"))
         val uid = user.uid
         val path = "users/$uid"
         return try {
-            val docRef = db.collection("users").document(uid)
+            val docRef = firestore.collection("users").document(uid)
             val snap = docRef.get().await()
             if (!snap.exists()) {
                 val payload = mapOf(
@@ -82,10 +123,11 @@ class FirestoreRepository(
     }
 
     suspend fun checkIsAdmin(): Boolean {
-        val user = auth.currentUser ?: return false
+        val firestore = db ?: return false
+        val user = auth?.currentUser ?: return false
         if (user.isEmailVerified && user.email == "its4samyak@gmail.com") return true
         return try {
-            db.collection("admins").document(user.uid).get().await().exists()
+            firestore.collection("admins").document(user.uid).get().await().exists()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -95,9 +137,14 @@ class FirestoreRepository(
     }
 
     fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(UserProfile(userId = userId, displayName = "विजेता अभ्यर्थी (ऑफ़लाइन डेमो)"))
+            return@flow
+        }
         val path = "users/$userId"
         emitAll(
-            db.collection("users").document(userId)
+            firestore.collection("users").document(userId)
                 .snapshots()
                 .map { it.toObject(UserProfile::class.java, estimate) }
                 .catch { error ->
@@ -108,9 +155,14 @@ class FirestoreRepository(
     }
 
     fun observeQuizHistory(userId: String): Flow<List<QuizAttempt>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "users/$userId/quiz_attempts"
         emitAll(
-            db.collection("users").document(userId).collection("quiz_attempts")
+            firestore.collection("users").document(userId).collection("quiz_attempts")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .limit(60)
                 .snapshots()
@@ -123,9 +175,14 @@ class FirestoreRepository(
     }
 
     fun observeMistakes(userId: String): Flow<List<MistakeRecord>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "users/$userId/mistakes"
         emitAll(
-            db.collection("users").document(userId).collection("mistakes")
+            firestore.collection("users").document(userId).collection("mistakes")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { it.toObjects(MistakeRecord::class.java, estimate) }
@@ -137,9 +194,14 @@ class FirestoreRepository(
     }
 
     fun observeBookmarks(userId: String): Flow<List<BookmarkRecord>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "users/$userId/bookmarks"
         emitAll(
-            db.collection("users").document(userId).collection("bookmarks")
+            firestore.collection("users").document(userId).collection("bookmarks")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { it.toObjects(BookmarkRecord::class.java, estimate) }
@@ -151,9 +213,14 @@ class FirestoreRepository(
     }
 
     fun observeFlashcardReviews(userId: String): Flow<List<FlashcardReview>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "users/$userId/flashcard_reviews"
         emitAll(
-            db.collection("users").document(userId).collection("flashcard_reviews")
+            firestore.collection("users").document(userId).collection("flashcard_reviews")
                 .snapshots()
                 .map { it.toObjects(FlashcardReview::class.java, estimate) }
                 .catch { error ->
@@ -164,14 +231,19 @@ class FirestoreRepository(
     }
 
     fun observeApprovedPublishedContent(): Flow<List<PublishedContent>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "published_content"
         emitAll(
-            db.collection(path)
+            firestore.collection(path)
                 .whereEqualTo("status", "APPROVED")
                 .snapshots()
                 .map { it.toObjects(PublishedContent::class.java, estimate) }
                 .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, auth.currentUser?.uid.orEmpty())
+                    unwrapAndLog(error, OperationType.LIST, path, auth?.currentUser?.uid.orEmpty())
                     throw error
                 }
         )
@@ -185,9 +257,14 @@ class FirestoreRepository(
         questionIds: List<String>,
         durationSeconds: Int
     ): Result<String> {
-        val uid = auth.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Google Sign-In आवश्यक है।"))
         val attemptId = "quiz_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val firestore = db
+        val firebaseAuth = auth
+        if (firestore == null || firebaseAuth == null) {
+            return Result.success(attemptId)
+        }
+        val uid = firebaseAuth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Google Sign-In आवश्यक है।"))
         val path = "users/$uid/quiz_attempts/$attemptId"
         return try {
             require(questionIds.isNotEmpty() && questionIds.size <= 100) { "प्रश्नों की संख्या मान्य नहीं है।" }
@@ -213,7 +290,7 @@ class FirestoreRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.document(path).set(payload).await()
+            firestore.document(path).set(payload).await()
             Result.success(attemptId)
         } catch (e: CancellationException) {
             throw e
@@ -230,12 +307,13 @@ class FirestoreRepository(
         currentIndex: Int,
         remainingSeconds: Int
     ): Result<Unit> {
-        val uid = auth.currentUser?.uid
+        val firestore = db ?: return Result.success(Unit)
+        val uid = auth?.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Sign in required"))
         val path = "users/$uid/quiz_attempts/$attemptId"
         return try {
             val answersLong = answers.mapValues { it.value.toLong() }
-            db.document(path).update(
+            firestore.document(path).update(
                 mapOf(
                     "answers" to answersLong,
                     "markedIds" to markedIds,
@@ -260,34 +338,52 @@ class FirestoreRepository(
         markedIds: List<String>,
         remainingSeconds: Int
     ): Result<QuizAttempt> {
-        val uid = auth.currentUser?.uid
+        // Authoritative calculation against MCQ correctIndex
+        var correct = 0
+        var incorrect = 0
+        var skipped = 0
+        for (mcq in mcqs) {
+            val chosen = answers[mcq.id]
+            if (chosen == null) {
+                skipped++
+            } else if (chosen == mcq.correctIndex) {
+                correct++
+            } else {
+                incorrect++
+            }
+        }
+        val consumed = (attempt.durationSeconds - remainingSeconds.toLong()).coerceIn(0L, attempt.durationSeconds)
+        val answersLong = answers.mapValues { it.value.toLong() }
+
+        val firestore = db
+        val firebaseAuth = auth
+        if (firestore == null || firebaseAuth == null) {
+            return Result.success(
+                attempt.copy(
+                    answers = answersLong,
+                    markedIds = markedIds,
+                    remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
+                    status = "COMPLETED",
+                    score = correct.toLong(),
+                    correctCount = correct.toLong(),
+                    incorrectCount = incorrect.toLong(),
+                    skippedCount = skipped.toLong(),
+                    timeConsumedSeconds = consumed
+                )
+            )
+        }
+
+        val uid = firebaseAuth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Sign in required"))
         val attemptPath = "users/$uid/quiz_attempts/${attempt.id}"
         return try {
             // Prevent duplicate submission
-            val remote = db.document(attemptPath).get().await().toObject(QuizAttempt::class.java, estimate)
+            val remote = firestore.document(attemptPath).get().await().toObject(QuizAttempt::class.java, estimate)
             if (remote?.status == "COMPLETED") {
                 return Result.success(remote)
             }
 
-            // Authoritative calculation against MCQ correctIndex
-            var correct = 0
-            var incorrect = 0
-            var skipped = 0
-            for (mcq in mcqs) {
-                val chosen = answers[mcq.id]
-                if (chosen == null) {
-                    skipped++
-                } else if (chosen == mcq.correctIndex) {
-                    correct++
-                } else {
-                    incorrect++
-                }
-            }
-            val consumed = (attempt.durationSeconds - remainingSeconds.toLong()).coerceIn(0L, attempt.durationSeconds)
-            val answersLong = answers.mapValues { it.value.toLong() }
-
-            db.document(attemptPath).update(
+            firestore.document(attemptPath).update(
                 mapOf(
                     "answers" to answersLong,
                     "markedIds" to markedIds,
@@ -306,7 +402,7 @@ class FirestoreRepository(
             // Update user cumulative totals
             val answeredCount = (correct + incorrect).toLong()
             if (answeredCount > 0L) {
-                val userRef = db.collection("users").document(uid)
+                val userRef = firestore.collection("users").document(uid)
                 userRef.update(
                     mapOf(
                         "totalSolved" to FieldValue.increment(answeredCount),
@@ -320,7 +416,7 @@ class FirestoreRepository(
             for (mcq in mcqs) {
                 val chosen = answers[mcq.id] ?: continue
                 val mistakeId = mcq.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
-                val mistakeRef = db.collection("users").document(uid).collection("mistakes").document(mistakeId)
+                val mistakeRef = firestore.collection("users").document(uid).collection("mistakes").document(mistakeId)
                 val existingSnap = mistakeRef.get().await()
                 if (chosen != mcq.correctIndex) {
                     if (existingSnap.exists()) {
@@ -386,13 +482,14 @@ class FirestoreRepository(
         titlePreview: String,
         currentlyBookmarked: Boolean
     ): Result<Boolean> {
-        val uid = auth.currentUser?.uid
+        val firestore = db ?: return Result.success(!currentlyBookmarked)
+        val uid = auth?.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Sign in required"))
         val safeItemId = itemId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
         val docId = "${itemType}_$safeItemId".take(120)
         val path = "users/$uid/bookmarks/$docId"
         return try {
-            val docRef = db.document(path)
+            val docRef = firestore.document(path)
             if (currentlyBookmarked) {
                 docRef.delete().await()
                 Result.success(false)
@@ -424,7 +521,8 @@ class FirestoreRepository(
         mastered: Boolean,
         existing: FlashcardReview?
     ): Result<Unit> {
-        val uid = auth.currentUser?.uid
+        val firestore = db ?: return Result.success(Unit)
+        val uid = auth?.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Sign in required"))
         val safeId = cardId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
         val path = "users/$uid/flashcard_reviews/$safeId"
@@ -445,7 +543,7 @@ class FirestoreRepository(
             val nextReviewMs = System.currentTimeMillis() + (newInterval * 86_400_000L)
             val state = if (mastered) "MASTERED" else "AGAIN"
 
-            val docRef = db.document(path)
+            val docRef = firestore.document(path)
             if (existing == null) {
                 docRef.set(
                     mapOf(
@@ -485,67 +583,87 @@ class FirestoreRepository(
     // --- Admin & AI Exam Brain Operations ---
 
     fun observeAiExamJobs(): Flow<List<AiExamJob>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "ai_exam_jobs"
         emitAll(
-            db.collection(path)
+            firestore.collection(path)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(50)
                 .snapshots()
                 .map { it.toObjects(AiExamJob::class.java, estimate) }
                 .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, auth.currentUser?.uid.orEmpty())
+                    unwrapAndLog(error, OperationType.LIST, path, auth?.currentUser?.uid.orEmpty())
                     throw error
                 }
         )
     }
 
     fun observeBlueprints(): Flow<List<AiPatternBlueprint>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "ai_pattern_blueprints"
         emitAll(
-            db.collection(path)
+            firestore.collection(path)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(30)
                 .snapshots()
                 .map { it.toObjects(AiPatternBlueprint::class.java, estimate) }
                 .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, auth.currentUser?.uid.orEmpty())
+                    unwrapAndLog(error, OperationType.LIST, path, auth?.currentUser?.uid.orEmpty())
                     throw error
                 }
         )
     }
 
     fun observeReviewQueue(): Flow<List<AiReviewItem>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "ai_review_queue"
         emitAll(
-            db.collection(path)
+            firestore.collection(path)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(100)
                 .snapshots()
                 .map { it.toObjects(AiReviewItem::class.java, estimate) }
                 .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, auth.currentUser?.uid.orEmpty())
+                    unwrapAndLog(error, OperationType.LIST, path, auth?.currentUser?.uid.orEmpty())
                     throw error
                 }
         )
     }
 
     fun observeAuditLogs(): Flow<List<AdminAuditLog>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "admin_audit_logs"
         emitAll(
-            db.collection(path)
+            firestore.collection(path)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(50)
                 .snapshots()
                 .map { it.toObjects(AdminAuditLog::class.java, estimate) }
                 .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, auth.currentUser?.uid.orEmpty())
+                    unwrapAndLog(error, OperationType.LIST, path, auth?.currentUser?.uid.orEmpty())
                     throw error
                 }
         )
     }
 
     private suspend fun requireAdminUid(): String {
-        val user = auth.currentUser
+        val user = requireAuth().currentUser
             ?: throw SecurityException("Admin sign-in required")
         if (!checkIsAdmin()) {
             throw SecurityException("केवल अधिकृत एडमिन ही यह कार्य कर सकते हैं।")
@@ -554,24 +672,30 @@ class FirestoreRepository(
     }
 
     fun observeAdminImportJobs(): Flow<List<AdminImportJob>> = flow {
+        val firestore = db
+        if (firestore == null) {
+            emit(emptyList())
+            return@flow
+        }
         val path = "admin_import_jobs"
         emitAll(
-            db.collection(path)
+            firestore.collection(path)
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .limit(50)
                 .snapshots()
                 .map { it.toObjects(AdminImportJob::class.java, estimate) }
                 .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, auth.currentUser?.uid.orEmpty())
+                    unwrapAndLog(error, OperationType.LIST, path, auth?.currentUser?.uid.orEmpty())
                     throw error
                 }
         )
     }
 
     suspend fun fetchTotalUsersCount(): Int {
+        val firestore = db ?: return 0
         return try {
             requireAdminUid()
-            db.collection("users").get().await().size()
+            firestore.collection("users").get().await().size()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -584,8 +708,9 @@ class FirestoreRepository(
         val safeId = job.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
         val path = "admin_import_jobs/$safeId"
         return try {
+            val firestore = requireDb()
             val uid = requireAdminUid()
-            val docRef = db.document(path)
+            val docRef = firestore.document(path)
             val snap = docRef.get().await()
             val normalizedStatus = job.status.takeIf {
                 it in setOf("READING", "VALIDATING", "READY", "PROCESSING", "PAUSED", "PARTIAL_FAILURE", "COMPLETED", "FAILED")
@@ -644,6 +769,7 @@ class FirestoreRepository(
     suspend fun deletePublishedContentByIds(recordIds: List<String>): Result<Int> {
         if (recordIds.isEmpty()) return Result.success(0)
         return try {
+            val firestore = requireDb()
             requireAdminUid()
             val candidateDocIds = recordIds
                 .map { it.removePrefix("pub_") }
@@ -651,9 +777,9 @@ class FirestoreRepository(
                 .filter { it.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$")) }
             var deleted = 0
             for (chunk in candidateDocIds.chunked(400)) {
-                val batch = db.batch()
+                val batch = firestore.batch()
                 chunk.forEach { docId ->
-                    batch.delete(db.collection("published_content").document(docId))
+                    batch.delete(firestore.collection("published_content").document(docId))
                 }
                 batch.commit().await()
                 deleted += chunk.size
@@ -669,8 +795,9 @@ class FirestoreRepository(
 
     suspend fun clearPublishedContent(contentType: String?, subjectId: String?): Result<Int> {
         return try {
+            val firestore = requireDb()
             requireAdminUid()
-            var query: Query = db.collection("published_content")
+            var query: Query = firestore.collection("published_content")
             if (!contentType.isNullOrBlank()) {
                 query = query.whereEqualTo("contentType", contentType)
             }
@@ -680,7 +807,7 @@ class FirestoreRepository(
             val docs = query.get().await().documents
             var deleted = 0
             for (chunk in docs.chunked(400)) {
-                val batch = db.batch()
+                val batch = firestore.batch()
                 chunk.forEach { doc -> batch.delete(doc.reference) }
                 batch.commit().await()
                 deleted += chunk.size
@@ -696,9 +823,10 @@ class FirestoreRepository(
 
     suspend fun findDuplicateNonFailedAiExamJob(paperHash: String): AiExamJob? {
         if (paperHash.isBlank()) return null
+        val firestore = db ?: return null
         return try {
             requireAdminUid()
-            val docs = db.collection("ai_exam_jobs")
+            val docs = firestore.collection("ai_exam_jobs")
                 .whereEqualTo("paperHash", paperHash)
                 .get()
                 .await()
@@ -724,8 +852,9 @@ class FirestoreRepository(
         val jobId = "job_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val path = "ai_exam_jobs/$jobId"
         return try {
+            val firestore = requireDb()
             val uid = requireAdminUid()
-            db.document(path).set(
+            firestore.document(path).set(
                 mapOf(
                     "examName" to examName.take(150),
                     "examYear" to examYear.take(18),
@@ -766,6 +895,7 @@ class FirestoreRepository(
     ): Result<Unit> {
         val path = "ai_exam_jobs/$jobId"
         return try {
+            val firestore = requireDb()
             requireAdminUid()
             val map = mutableMapOf<String, Any>(
                 "status" to status,
@@ -787,7 +917,7 @@ class FirestoreRepository(
             if (errorMessage != null) {
                 map["errorMessage"] = errorMessage.take(950)
             }
-            db.document(path).update(map).await()
+            firestore.document(path).update(map).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -801,8 +931,9 @@ class FirestoreRepository(
         val id = "bp_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val path = "ai_pattern_blueprints/$id"
         return try {
+            val firestore = requireDb()
             val uid = requireAdminUid()
-            db.document(path).set(
+            firestore.document(path).set(
                 mapOf(
                     "version" to bp.version.coerceAtLeast(1L),
                     "examName" to bp.examName.take(150),
@@ -839,15 +970,16 @@ class FirestoreRepository(
     suspend fun approveBlueprint(blueprintId: String, currentApprovedIds: List<String>): Result<Unit> {
         val path = "ai_pattern_blueprints/$blueprintId"
         return try {
+            val firestore = requireDb()
             requireAdminUid()
             for (oldId in currentApprovedIds) {
                 if (oldId != blueprintId) {
-                    db.collection("ai_pattern_blueprints").document(oldId).update(
+                    firestore.collection("ai_pattern_blueprints").document(oldId).update(
                         mapOf("status" to "ARCHIVED", "updatedAt" to FieldValue.serverTimestamp())
                     ).await()
                 }
             }
-            db.document(path).update(
+            firestore.document(path).update(
                 mapOf("status" to "APPROVED", "updatedAt" to FieldValue.serverTimestamp())
             ).await()
             logAdminAction("APPROVE_BLUEPRINT", "ai_pattern_blueprints", "Approved blueprint $blueprintId")
@@ -863,6 +995,7 @@ class FirestoreRepository(
     suspend fun enqueueReviewItems(items: List<AiReviewItem>): Result<Int> {
         var saved = 0
         return try {
+            val firestore = requireDb()
             val uid = requireAdminUid()
             for (item in items) {
                 val id = "rev_${UUID.randomUUID().toString().replace("-", "").take(14)}"
@@ -890,7 +1023,7 @@ class FirestoreRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null } as Map<String, Any>
-                db.document(path).set(payload).await()
+                firestore.document(path).set(payload).await()
                 saved++
             }
             Result.success(saved)
@@ -916,6 +1049,7 @@ class FirestoreRepository(
         val pubId = "pub_${item.id}"
         val pubPath = "published_content/$pubId"
         return try {
+            val firestore = requireDb()
             val uid = requireAdminUid()
             val isNote = item.itemType == "NOTE_GAP"
             val topicHi = (editedTopicHi ?: item.topicHi).trim().ifBlank { "सामान्य" }
@@ -956,7 +1090,7 @@ class FirestoreRepository(
             if (!isNote) reviewUpdates["correctIndex"] = resolvedCi.coerceIn(0L, 3L)
             if (explanationHi != null) reviewUpdates["explanationHi"] = explanationHi.take(9500)
 
-            db.document(revPath).update(reviewUpdates).await()
+            firestore.document(revPath).update(reviewUpdates).await()
 
             val pubPayload = mutableMapOf<String, Any?>(
                 "contentType" to if (isNote) "NOTE" else "MCQ",
@@ -983,7 +1117,7 @@ class FirestoreRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
 
-            db.document(pubPath).set(pubPayload).await()
+            firestore.document(pubPath).set(pubPayload).await()
             logAdminAction("APPROVE_${item.itemType}", "ai_review_queue", "Published $pubId to learners")
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -997,8 +1131,9 @@ class FirestoreRepository(
     suspend fun rejectReviewItem(itemId: String): Result<Unit> {
         val path = "ai_review_queue/$itemId"
         return try {
+            val firestore = requireDb()
             requireAdminUid()
-            db.document(path).update(
+            firestore.document(path).update(
                 mapOf("status" to "REJECTED", "updatedAt" to FieldValue.serverTimestamp())
             ).await()
             logAdminAction("REJECT_REVIEW_ITEM", "ai_review_queue", "Rejected $itemId")
@@ -1012,12 +1147,13 @@ class FirestoreRepository(
     }
 
     suspend fun logAdminAction(action: String, targetCollection: String, details: String) {
-        val user = auth.currentUser ?: return
+        val firestore = db ?: return
+        val user = auth?.currentUser ?: return
         val logId = "log_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val path = "admin_audit_logs/$logId"
         try {
             requireAdminUid()
-            db.document(path).set(
+            firestore.document(path).set(
                 mapOf(
                     "actorUid" to user.uid,
                     "actorEmail" to user.email.orEmpty(),
@@ -1040,7 +1176,7 @@ class FirestoreRepository(
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
         val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
+        if (exceptionToLog != null && auth?.currentUser?.uid == expectedUid) {
             handleFirestoreError(exceptionToLog, op, path)
         }
     }

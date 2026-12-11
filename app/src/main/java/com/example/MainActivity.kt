@@ -72,6 +72,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.UserPreferences
 import com.example.core.configureAppCheck
+import com.example.core.ensureFirebaseInitialized
 import com.example.data.ai.AiExamBrainRepository
 import com.example.data.local.ContentRepository
 import com.example.data.local.VijetaDatabase
@@ -123,8 +124,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
-    val auth = Firebase.auth
+private fun authStateFlow(context: android.content.Context): Flow<FirebaseUser?> = callbackFlow {
+    if (!ensureFirebaseInitialized(context)) {
+        trySend(null)
+        awaitClose { }
+        return@callbackFlow
+    }
+    val auth = try {
+        Firebase.auth
+    } catch (_: Exception) {
+        trySend(null)
+        awaitClose { }
+        return@callbackFlow
+    }
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         trySend(firebaseAuth.currentUser)
     }
@@ -134,17 +146,41 @@ private fun authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 }
 
 @Composable
-private fun VijetaRoot() {
+fun VijetaRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember { CredentialManager.create(context) }
+    val isFirebaseReady = remember(context) { ensureFirebaseInitialized(context) }
 
-    val currentUser by remember { authStateFlow() }
-        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
-    var isCheckingAutoSignIn by remember { mutableStateOf(Firebase.auth.currentUser == null) }
+    if (!isFirebaseReady) {
+        key("offline_demo_user") {
+            AuthenticatedVijetaShell(
+                uid = "offline_demo_user",
+                isOfflineDemo = true,
+                onSignOutRequested = {}
+            )
+        }
+        return
+    }
+
+    val credentialManager = remember { CredentialManager.create(context) }
+    val initialUser = remember {
+        try {
+            Firebase.auth.currentUser
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val currentUser by remember { authStateFlow(context) }
+        .collectAsStateWithLifecycle(initialValue = initialUser)
+    var isCheckingAutoSignIn by remember { mutableStateOf(initialUser == null) }
 
     LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
+        val signedIn = try {
+            Firebase.auth.currentUser != null
+        } catch (_: Exception) {
+            false
+        }
+        if (!signedIn) {
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
@@ -176,6 +212,7 @@ private fun VijetaRoot() {
     key(uid) {
         AuthenticatedVijetaShell(
             uid = uid,
+            isOfflineDemo = false,
             onSignOutRequested = {
                 signOut(credentialManager = credentialManager, scope = scope)
             }
@@ -186,6 +223,7 @@ private fun VijetaRoot() {
 @Composable
 private fun AuthenticatedVijetaShell(
     uid: String,
+    isOfflineDemo: Boolean = false,
     onSignOutRequested: () -> Unit
 ) {
     val context = LocalContext.current
@@ -395,6 +433,37 @@ private fun AuthenticatedVijetaShell(
                         .statusBarsPadding(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    if (isOfflineDemo) {
+                        var dismissOfflineBanner by rememberSaveable { mutableStateOf(false) }
+                        if (!dismissOfflineBanner) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .testTag("offline_demo_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "ऑफ़लाइन डेमो मोड: क्लाउड सिंक के लिए google-services.json जोड़ें। सभी स्थानीय नोट्स, कार्ड्स और अभ्यास सेट सक्रिय हैं।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { dismissOfflineBanner = true }) {
+                                        Text("ठीक")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (isSeeding) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
