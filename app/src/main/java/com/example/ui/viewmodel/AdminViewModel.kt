@@ -255,6 +255,14 @@ class AdminViewModel(
             if (!requireAdminAuthorized()) return@launch
             _isImporting.value = true
             _activeImportJobId.value = preview.jobId
+            if (replaceCollection) {
+                val replaceFilter = when (preview.importType) {
+                    ImportType.NOTES -> "NOTE"
+                    ImportType.FLASHCARDS -> "FLASHCARD"
+                    ImportType.MCQS -> "MCQ"
+                }
+                firestoreRepo.clearPublishedContent(replaceFilter, replaceSubjectId)
+            }
             val res = contentRepo.runOrResumeImportJob(
                 jobId = preview.jobId,
                 skipDuplicates = skipDuplicates,
@@ -265,6 +273,14 @@ class AdminViewModel(
                 onBatchProgress = { updatedJob ->
                     _activeImportJob.value = updatedJob
                     firestoreRepo.syncAdminImportJob(updatedJob)
+                },
+                onBatchPublish = { type, notes, cards, mcqs ->
+                    firestoreRepo.publishImportedBatchToFirestore(
+                        importType = type,
+                        notes = notes,
+                        flashcards = cards,
+                        mcqs = mcqs
+                    ).map { Unit }
                 }
             )
             _isImporting.value = false
@@ -312,6 +328,14 @@ class AdminViewModel(
                 onBatchProgress = { updatedJob ->
                     _activeImportJob.value = updatedJob
                     firestoreRepo.syncAdminImportJob(updatedJob)
+                },
+                onBatchPublish = { type, notes, cards, mcqs ->
+                    firestoreRepo.publishImportedBatchToFirestore(
+                        importType = type,
+                        notes = notes,
+                        flashcards = cards,
+                        mcqs = mcqs
+                    ).map { Unit }
                 }
             )
             _isImporting.value = false
@@ -396,11 +420,9 @@ class AdminViewModel(
             val contentTypeFilter = when (type) {
                 ImportType.NOTES -> "NOTE"
                 ImportType.MCQS -> "MCQ"
-                ImportType.FLASHCARDS -> null
+                ImportType.FLASHCARDS -> "FLASHCARD"
             }
-            if (contentTypeFilter != null) {
-                firestoreRepo.clearPublishedContent(contentTypeFilter, subjectId)
-            }
+            firestoreRepo.clearPublishedContent(contentTypeFilter, subjectId)
             firestoreRepo.logAdminAction(
                 "CLEAR_COLLECTION",
                 type.name,
@@ -417,9 +439,7 @@ class AdminViewModel(
             if (!requireAdminAuthorized()) return@launch
             val idList = ids.toList()
             val deletedLocal = contentRepo.deleteSelectedRecords(type, idList)
-            if (type != ImportType.FLASHCARDS) {
-                firestoreRepo.deletePublishedContentByIds(idList)
-            }
+            firestoreRepo.deletePublishedContentByIds(idList)
             firestoreRepo.logAdminAction(
                 "DELETE_SELECTED_RECORDS",
                 type.name,

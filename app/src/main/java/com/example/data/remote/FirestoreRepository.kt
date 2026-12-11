@@ -6,25 +6,42 @@ import com.example.core.OperationType
 import com.example.core.Taxonomy
 import com.example.core.ensureFirebaseInitialized
 import com.example.core.handleFirestoreError
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.FlashcardEntity
+import com.example.data.local.FlashcardReviewEntity
 import com.example.data.local.ImportJobEntity
+import com.example.data.local.ImportType
 import com.example.data.local.McqEntity
+import com.example.data.local.MistakeRecordEntity
+import com.example.data.local.NoteEntity
+import com.example.data.local.QuizAttemptEntity
+import com.example.data.local.decodeAnswersMap
+import com.example.data.local.decodeStringList
+import com.example.data.local.sanitizeDocId
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.firestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 import java.util.UUID
 
 class FirestoreRepository(
@@ -37,6 +54,9 @@ class FirestoreRepository(
     )
 
     companion object {
+        private const val MAX_WRITE_BATCH_OPS = 450
+        private const val WHERE_IN_LIMIT = 30
+
         @SuppressLint("DiscouragedApi")
         private fun resolveFirestoreOrNull(context: Context): FirebaseFirestore? {
             if (!ensureFirebaseInitialized(context)) return null
@@ -75,11 +95,6 @@ class FirestoreRepository(
 
     private fun requireAuth(): FirebaseAuth {
         return auth ?: throw IllegalStateException("Firebase कॉन्फ़िगरेशन (google-services.json) आवश्यक है।")
-    }
-
-    private fun requireUserId(): String {
-        return auth?.currentUser?.uid
-            ?: throw IllegalStateException("Google Sign-In आवश्यक है।")
     }
 
     suspend fun ensureUserProfile(): Result<Unit> {
@@ -122,11 +137,17 @@ class FirestoreRepository(
         }
     }
 
+    /**
+     * Checks Firebase Auth Custom Claim (`admin == true`) first, then protected `/admins/{uid}` marker doc.
+     * No hardcoded email bypasses exist in client or security rules.
+     */
     suspend fun checkIsAdmin(): Boolean {
-        val firestore = db ?: return false
-        val user = auth?.currentUser ?: return false
-        if (user.isEmailVerified && user.email == "its4samyak@gmail.com") return true
+        val firebaseAuth = auth ?: return false
+        val user = firebaseAuth.currentUser ?: return false
         return try {
+            val tokenClaims = runCatching { user.getIdToken(false).await().claims }.getOrNull()
+            if (tokenClaims?.get("admin") == true) return true
+            val firestore = db ?: return false
             firestore.collection("admins").document(user.uid).get().await().exists()
         } catch (e: CancellationException) {
             throw e
@@ -138,7 +159,7 @@ class FirestoreRepository(
 
     fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
         val firestore = db
-        if (firestore == null) {
+        if (firestore == null || userId == "offline_demo_user") {
             emit(UserProfile(userId = userId, displayName = "विजेता अभ्यर्थी (ऑफ़लाइन डेमो)"))
             return@flow
         }
@@ -154,100 +175,587 @@ class FirestoreRepository(
         )
     }
 
-    fun observeQuizHistory(userId: String): Flow<List<QuizAttempt>> = flow {
+    /**
+     * Delta cursor pagination for `published_content`: fetches only APPROVED documents updated after [since]
+     * in bounded pages of [pageSize] (<= 200), persisting each page via [onPage] and returning the highest cursor.
+     */
+    suspend fun syncPublishedContentDelta(
+        since: Timestamp?,
+        pageSize: Int = 200,
+        onPage: suspend (List<PublishedContent>, Timestamp?) -> Unit
+    ): Result<Timestamp?> {
+        val firestore = db ?: return Result.success(since)
+        if (auth?.currentUser == null) return Result.success(since)
+        val boundedPageSize = pageSize.coerceIn(20, 200)
+        var cursor = since
+        return try {
+            while (true) {
+                var query: Query = firestore.collection("published_content")
+                    .whereEqualTo("status", "APPROVED")
+                if (cursor != null) {
+                    query = query.whereGreaterThan("updatedAt", cursor)
+                }
+                query = query.orderBy("updatedAt", Query.Direction.ASCENDING)
+                    .limit(boundedPageSize.toLong())
+
+                val snap = query.get().await()
+                if (snap.isEmpty) break
+
+                val items = snap.toObjects(PublishedContent::class.java, estimate)
+                val maxUpdatedAt = snap.documents
+                    .mapNotNull { it.getTimestamp("updatedAt") }
+                    .maxWithOrNull(compareBy<Timestamp> { it.seconds }.thenBy { it.nanoseconds })
+
+                if (items.isNotEmpty()) {
+                    onPage(items, maxUpdatedAt)
+                }
+
+                if (maxUpdatedAt != null && (cursor == null || compareTimestamps(maxUpdatedAt, cursor) > 0)) {
+                    cursor = maxUpdatedAt
+                } else {
+                    break
+                }
+
+                if (snap.size() < boundedPageSize) break
+            }
+            Result.success(cursor)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "published_content")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Bounded real-time listener for newly approved/updated items strictly after [since].
+     */
+    fun observePublishedContentDeltaTail(
+        since: Timestamp?,
+        tailLimit: Long = 100L
+    ): Flow<Pair<List<PublishedContent>, Timestamp?>> = flow {
         val firestore = db
-        if (firestore == null) {
-            emit(emptyList())
+        if (firestore == null || auth?.currentUser == null) {
+            emit(emptyList<PublishedContent>() to since)
             return@flow
         }
+        var query: Query = firestore.collection("published_content")
+            .whereEqualTo("status", "APPROVED")
+        if (since != null) {
+            query = query.whereGreaterThan("updatedAt", since)
+        }
+        query = query.orderBy("updatedAt", Query.Direction.ASCENDING)
+            .limit(tailLimit.coerceIn(10L, 200L))
+
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    val items = snap.toObjects(PublishedContent::class.java, estimate)
+                    val maxTs = snap.documents
+                        .mapNotNull { it.getTimestamp("updatedAt") }
+                        .maxWithOrNull(compareBy<Timestamp> { it.seconds }.thenBy { it.nanoseconds })
+                    items to maxTs
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, "published_content", auth?.currentUser?.uid.orEmpty())
+                    throw error
+                }
+        )
+    }
+
+    // --- Batched User Progress Sync & Reconciliation ---
+
+    suspend fun fetchRemoteQuizAttempts(userId: String): Result<List<QuizAttempt>> {
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != userId) return Result.success(emptyList())
         val path = "users/$userId/quiz_attempts"
-        emitAll(
-            firestore.collection("users").document(userId).collection("quiz_attempts")
+        return try {
+            val docs = firestore.collection(path)
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
-                .limit(60)
-                .snapshots()
-                .map { it.toObjects(QuizAttempt::class.java, estimate) }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
+                .limit(500)
+                .get()
+                .await()
+            Result.success(docs.toObjects(QuizAttempt::class.java, estimate))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
-    fun observeMistakes(userId: String): Flow<List<MistakeRecord>> = flow {
-        val firestore = db
-        if (firestore == null) {
-            emit(emptyList())
-            return@flow
-        }
+    suspend fun fetchRemoteMistakes(userId: String): Result<List<MistakeRecord>> {
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != userId) return Result.success(emptyList())
         val path = "users/$userId/mistakes"
-        emitAll(
-            firestore.collection("users").document(userId).collection("mistakes")
+        return try {
+            val docs = firestore.collection(path)
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
-                .snapshots()
-                .map { it.toObjects(MistakeRecord::class.java, estimate) }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
+                .limit(1000)
+                .get()
+                .await()
+            Result.success(docs.toObjects(MistakeRecord::class.java, estimate))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
-    fun observeBookmarks(userId: String): Flow<List<BookmarkRecord>> = flow {
-        val firestore = db
-        if (firestore == null) {
-            emit(emptyList())
-            return@flow
-        }
+    suspend fun fetchRemoteBookmarks(userId: String): Result<List<BookmarkRecord>> {
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != userId) return Result.success(emptyList())
         val path = "users/$userId/bookmarks"
-        emitAll(
-            firestore.collection("users").document(userId).collection("bookmarks")
+        return try {
+            val docs = firestore.collection(path)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .snapshots()
-                .map { it.toObjects(BookmarkRecord::class.java, estimate) }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
+                .limit(1000)
+                .get()
+                .await()
+            Result.success(docs.toObjects(BookmarkRecord::class.java, estimate))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
-    fun observeFlashcardReviews(userId: String): Flow<List<FlashcardReview>> = flow {
-        val firestore = db
-        if (firestore == null) {
-            emit(emptyList())
-            return@flow
-        }
+    suspend fun fetchRemoteFlashcardReviews(userId: String): Result<List<FlashcardReview>> {
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != userId) return Result.success(emptyList())
         val path = "users/$userId/flashcard_reviews"
-        emitAll(
-            firestore.collection("users").document(userId).collection("flashcard_reviews")
-                .snapshots()
-                .map { it.toObjects(FlashcardReview::class.java, estimate) }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, userId)
-                    throw error
-                }
-        )
+        return try {
+            val docs = firestore.collection(path)
+                .limit(2000)
+                .get()
+                .await()
+            Result.success(docs.toObjects(FlashcardReview::class.java, estimate))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
-    fun observeApprovedPublishedContent(): Flow<List<PublishedContent>> = flow {
-        val firestore = db
-        if (firestore == null) {
-            emit(emptyList())
-            return@flow
+    private suspend fun fetchExistingDocsMap(
+        colRef: com.google.firebase.firestore.CollectionReference,
+        docIds: List<String>
+    ): Map<String, DocumentSnapshot> {
+        if (docIds.isEmpty()) return emptyMap()
+        val result = HashMap<String, DocumentSnapshot>(docIds.size)
+        for (chunk in docIds.distinct().chunked(WHERE_IN_LIMIT)) {
+            val snap = colRef.whereIn(FieldPath.documentId(), chunk).get().await()
+            for (doc in snap.documents) {
+                result[doc.id] = doc
+            }
         }
-        val path = "published_content"
-        emitAll(
-            firestore.collection(path)
-                .whereEqualTo("status", "APPROVED")
-                .snapshots()
-                .map { it.toObjects(PublishedContent::class.java, estimate) }
-                .catch { error ->
-                    unwrapAndLog(error, OperationType.LIST, path, auth?.currentUser?.uid.orEmpty())
-                    throw error
-                }
-        )
+        return result
     }
+
+    suspend fun syncCompletedQuizAndMistakesBatched(
+        uid: String,
+        attempt: QuizAttemptEntity,
+        mistakes: List<MistakeRecordEntity>
+    ): Result<Pair<Boolean, List<String>>> {
+        val firestore = db ?: return Result.success(false to emptyList())
+        if (auth?.currentUser?.uid != uid) return Result.failure(IllegalStateException("Sign in required"))
+        return try {
+            ensureUserProfile()
+
+            val attemptsCol = firestore.collection("users").document(uid).collection("quiz_attempts")
+            val attemptRef = attemptsCol.document(sanitizeDocId(attempt.id))
+            val remoteAttemptSnap = attemptRef.get().await()
+            val remoteCompleted = remoteAttemptSnap.exists() && remoteAttemptSnap.getString("status") == "COMPLETED"
+
+            val mistakesCol = firestore.collection("users").document(uid).collection("mistakes")
+            val existingMistakes = fetchExistingDocsMap(mistakesCol, mistakes.map { it.remoteDocId })
+
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            var attemptWritten = remoteCompleted
+
+            if (!remoteCompleted) {
+                val answersLong = decodeAnswersMap(attempt.answersJson)
+                val markedIds = decodeStringList(attempt.markedIdsJson)
+                val qIds = decodeStringList(attempt.questionIdsJson)
+                if (remoteAttemptSnap.exists()) {
+                    ops.add { batch ->
+                        batch.update(
+                            attemptRef,
+                            mapOf(
+                                "answers" to answersLong,
+                                "markedIds" to markedIds,
+                                "currentIndex" to attempt.currentIndex,
+                                "remainingSeconds" to attempt.remainingSeconds.coerceAtLeast(0L),
+                                "status" to "COMPLETED",
+                                "score" to attempt.score,
+                                "correctCount" to attempt.correctCount,
+                                "incorrectCount" to attempt.incorrectCount,
+                                "skippedCount" to attempt.skippedCount,
+                                "timeConsumedSeconds" to attempt.timeConsumedSeconds,
+                                "completedAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else {
+                    ops.add { batch ->
+                        batch.set(
+                            attemptRef,
+                            mapOf(
+                                "userId" to uid,
+                                "subjectId" to (Taxonomy.normalizeSubjectId(attempt.subjectId) ?: "samanya_gyan"),
+                                "topicHi" to attempt.topicHi.take(200).ifBlank { "मिश्रित अभ्यास" },
+                                "setIndex" to attempt.setIndex,
+                                "mode" to attempt.mode,
+                                "questionIds" to qIds,
+                                "answers" to answersLong,
+                                "markedIds" to markedIds,
+                                "currentIndex" to attempt.currentIndex.coerceIn(0L, (qIds.size - 1).coerceAtLeast(0).toLong()),
+                                "remainingSeconds" to attempt.remainingSeconds.coerceAtLeast(0L),
+                                "durationSeconds" to attempt.durationSeconds.coerceAtLeast(1L),
+                                "status" to "COMPLETED",
+                                "score" to attempt.score,
+                                "correctCount" to attempt.correctCount,
+                                "incorrectCount" to attempt.incorrectCount,
+                                "skippedCount" to attempt.skippedCount,
+                                "timeConsumedSeconds" to attempt.timeConsumedSeconds,
+                                "createdAt" to Timestamp(Date(attempt.createdAtMs)),
+                                "completedAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                val answeredCount = attempt.correctCount + attempt.incorrectCount
+                if (answeredCount > 0L) {
+                    val userRef = firestore.collection("users").document(uid)
+                    ops.add { batch ->
+                        batch.update(
+                            userRef,
+                            mapOf(
+                                "totalSolved" to FieldValue.increment(answeredCount),
+                                "totalCorrect" to FieldValue.increment(attempt.correctCount),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                attemptWritten = true
+            }
+
+            val syncedMistakeIds = mutableListOf<String>()
+            for (mistake in mistakes) {
+                val docRef = mistakesCol.document(mistake.remoteDocId)
+                val existingSnap = existingMistakes[mistake.remoteDocId]
+                if (existingSnap != null && existingSnap.exists()) {
+                    if (mistake.status == "WRONG") {
+                        ops.add { batch ->
+                            batch.update(
+                                docRef,
+                                mapOf(
+                                    "wrongCount" to FieldValue.increment(1L),
+                                    "lastSelectedIndex" to mistake.lastSelectedIndex,
+                                    "status" to "WRONG",
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        syncedMistakeIds.add(mistake.id)
+                    } else if (existingSnap.getString("status") == "WRONG") {
+                        ops.add { batch ->
+                            batch.update(
+                                docRef,
+                                mapOf(
+                                    "status" to "CORRECTED",
+                                    "lastSelectedIndex" to mistake.lastSelectedIndex,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        syncedMistakeIds.add(mistake.id)
+                    } else {
+                        syncedMistakeIds.add(mistake.id)
+                    }
+                } else if (mistake.status == "WRONG") {
+                    ops.add { batch ->
+                        batch.set(
+                            docRef,
+                            mapOf(
+                                "userId" to uid,
+                                "mcqId" to mistake.mcqId.take(128),
+                                "subjectId" to (Taxonomy.normalizeSubjectId(mistake.subjectId) ?: "samanya_gyan"),
+                                "topicHi" to mistake.topicHi.take(200).ifBlank { "सामान्य" },
+                                "wrongCount" to mistake.wrongCount.coerceAtLeast(1L),
+                                "lastSelectedIndex" to mistake.lastSelectedIndex.coerceIn(-1L, 3L),
+                                "status" to "WRONG",
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    syncedMistakeIds.add(mistake.id)
+                } else {
+                    syncedMistakeIds.add(mistake.id)
+                }
+            }
+
+            commitBatchOpsWithRetry(firestore, ops)
+            Result.success(attemptWritten to syncedMistakeIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/quiz_attempts/${attempt.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncQuizAttemptsBatch(uid: String, attempts: List<QuizAttemptEntity>): Result<List<String>> {
+        if (attempts.isEmpty()) return Result.success(emptyList())
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != uid) return Result.failure(IllegalStateException("Sign in required"))
+        return try {
+            ensureUserProfile()
+            val col = firestore.collection("users").document(uid).collection("quiz_attempts")
+            val existingMap = fetchExistingDocsMap(col, attempts.map { sanitizeDocId(it.id) })
+
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val syncedIds = mutableListOf<String>()
+
+            for (attempt in attempts) {
+                val docId = sanitizeDocId(attempt.id)
+                val docRef = col.document(docId)
+                val existing = existingMap[docId]
+                val answersLong = decodeAnswersMap(attempt.answersJson)
+                val markedIds = decodeStringList(attempt.markedIdsJson)
+                val qIds = decodeStringList(attempt.questionIdsJson)
+                if (qIds.isEmpty()) {
+                    syncedIds.add(attempt.id)
+                    continue
+                }
+                val safeCurrentIdx = attempt.currentIndex.coerceIn(0L, (qIds.size - 1).toLong())
+
+                if (existing != null && existing.exists()) {
+                    if (existing.getString("status") == "COMPLETED") {
+                        syncedIds.add(attempt.id)
+                        continue
+                    }
+                    val updateMap = mutableMapOf<String, Any>(
+                        "answers" to answersLong,
+                        "markedIds" to markedIds,
+                        "currentIndex" to safeCurrentIdx,
+                        "remainingSeconds" to attempt.remainingSeconds.coerceAtLeast(0L),
+                        "status" to attempt.status,
+                        "score" to attempt.score,
+                        "correctCount" to attempt.correctCount,
+                        "incorrectCount" to attempt.incorrectCount,
+                        "skippedCount" to attempt.skippedCount,
+                        "timeConsumedSeconds" to attempt.timeConsumedSeconds,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (attempt.status == "COMPLETED") {
+                        updateMap["completedAt"] = FieldValue.serverTimestamp()
+                    }
+                    ops.add { batch -> batch.update(docRef, updateMap) }
+                } else {
+                    val createMap = mutableMapOf<String, Any>(
+                        "userId" to uid,
+                        "subjectId" to (Taxonomy.normalizeSubjectId(attempt.subjectId) ?: "samanya_gyan"),
+                        "topicHi" to attempt.topicHi.take(200).ifBlank { "मिश्रित अभ्यास" },
+                        "setIndex" to attempt.setIndex,
+                        "mode" to attempt.mode,
+                        "questionIds" to qIds,
+                        "answers" to answersLong,
+                        "markedIds" to markedIds,
+                        "currentIndex" to safeCurrentIdx,
+                        "remainingSeconds" to attempt.remainingSeconds.coerceAtLeast(0L),
+                        "durationSeconds" to attempt.durationSeconds.coerceAtLeast(1L),
+                        "status" to attempt.status,
+                        "score" to attempt.score,
+                        "correctCount" to attempt.correctCount,
+                        "incorrectCount" to attempt.incorrectCount,
+                        "skippedCount" to attempt.skippedCount,
+                        "timeConsumedSeconds" to attempt.timeConsumedSeconds,
+                        "createdAt" to Timestamp(Date(attempt.createdAtMs)),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (attempt.status == "COMPLETED") {
+                        createMap["completedAt"] = FieldValue.serverTimestamp()
+                    }
+                    ops.add { batch -> batch.set(docRef, createMap) }
+                }
+                syncedIds.add(attempt.id)
+            }
+
+            commitBatchOpsWithRetry(firestore, ops)
+            Result.success(syncedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/quiz_attempts")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncMistakesBatch(uid: String, mistakes: List<MistakeRecordEntity>): Result<List<String>> {
+        if (mistakes.isEmpty()) return Result.success(emptyList())
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != uid) return Result.failure(IllegalStateException("Sign in required"))
+        return try {
+            val col = firestore.collection("users").document(uid).collection("mistakes")
+            val existingMap = fetchExistingDocsMap(col, mistakes.map { it.remoteDocId })
+
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val syncedIds = mutableListOf<String>()
+
+            for (m in mistakes) {
+                val docRef = col.document(m.remoteDocId)
+                val existing = existingMap[m.remoteDocId]
+                if (existing != null && existing.exists()) {
+                    ops.add { batch ->
+                        batch.update(
+                            docRef,
+                            mapOf(
+                                "wrongCount" to m.wrongCount.coerceAtLeast(1L),
+                                "lastSelectedIndex" to m.lastSelectedIndex.coerceIn(-1L, 3L),
+                                "status" to m.status,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else {
+                    ops.add { batch ->
+                        batch.set(
+                            docRef,
+                            mapOf(
+                                "userId" to uid,
+                                "mcqId" to m.mcqId.take(128),
+                                "subjectId" to (Taxonomy.normalizeSubjectId(m.subjectId) ?: "samanya_gyan"),
+                                "topicHi" to m.topicHi.take(200).ifBlank { "सामान्य" },
+                                "wrongCount" to m.wrongCount.coerceAtLeast(1L),
+                                "lastSelectedIndex" to m.lastSelectedIndex.coerceIn(-1L, 3L),
+                                "status" to m.status,
+                                "createdAt" to Timestamp(Date(m.createdAtMs)),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                syncedIds.add(m.id)
+            }
+
+            commitBatchOpsWithRetry(firestore, ops)
+            Result.success(syncedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/mistakes")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncBookmarksBatch(uid: String, bookmarks: List<BookmarkEntity>): Result<List<String>> {
+        if (bookmarks.isEmpty()) return Result.success(emptyList())
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != uid) return Result.failure(IllegalStateException("Sign in required"))
+        return try {
+            val col = firestore.collection("users").document(uid).collection("bookmarks")
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val syncedIds = mutableListOf<String>()
+            for (b in bookmarks) {
+                val docRef = col.document(b.remoteDocId)
+                if (b.isDeleted) {
+                    ops.add { batch -> batch.delete(docRef) }
+                } else {
+                    ops.add { batch ->
+                        batch.set(
+                            docRef,
+                            mapOf(
+                                "userId" to uid,
+                                "itemType" to b.itemType,
+                                "itemId" to b.itemId.take(120),
+                                "subjectId" to (Taxonomy.normalizeSubjectId(b.subjectId) ?: "samanya_gyan"),
+                                "topicHi" to b.topicHi.take(200).ifBlank { "सामान्य" },
+                                "titlePreview" to b.titlePreview.take(280).ifBlank { b.itemId },
+                                "createdAt" to Timestamp(Date(b.createdAtMs))
+                            )
+                        )
+                    }
+                }
+                syncedIds.add(b.id)
+            }
+            commitBatchOpsWithRetry(firestore, ops)
+            Result.success(syncedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/bookmarks")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncFlashcardReviewsBatch(uid: String, reviews: List<FlashcardReviewEntity>): Result<List<String>> {
+        if (reviews.isEmpty()) return Result.success(emptyList())
+        val firestore = db ?: return Result.success(emptyList())
+        if (auth?.currentUser?.uid != uid) return Result.failure(IllegalStateException("Sign in required"))
+        return try {
+            val col = firestore.collection("users").document(uid).collection("flashcard_reviews")
+            val existingMap = fetchExistingDocsMap(col, reviews.map { it.remoteDocId })
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val syncedIds = mutableListOf<String>()
+
+            for (r in reviews) {
+                val docRef = col.document(r.remoteDocId)
+                val existing = existingMap[r.remoteDocId]
+                if (existing != null && existing.exists()) {
+                    ops.add { batch ->
+                        batch.update(
+                            docRef,
+                            mapOf(
+                                "reviewState" to r.reviewState,
+                                "repetitionCount" to r.repetitionCount,
+                                "easeFactor" to r.easeFactor,
+                                "intervalDays" to r.intervalDays,
+                                "nextReviewEpochMs" to r.nextReviewEpochMs,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else {
+                    ops.add { batch ->
+                        batch.set(
+                            docRef,
+                            mapOf(
+                                "userId" to uid,
+                                "cardId" to r.cardId,
+                                "subjectId" to (Taxonomy.normalizeSubjectId(r.subjectId) ?: "samanya_gyan"),
+                                "reviewState" to r.reviewState,
+                                "repetitionCount" to r.repetitionCount,
+                                "easeFactor" to r.easeFactor,
+                                "intervalDays" to r.intervalDays,
+                                "nextReviewEpochMs" to r.nextReviewEpochMs,
+                                "createdAt" to Timestamp(Date(r.createdAtMs)),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                syncedIds.add(r.id)
+            }
+            commitBatchOpsWithRetry(firestore, ops)
+            Result.success(syncedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/flashcard_reviews")
+            Result.failure(e)
+        }
+    }
+
+    // Legacy compatibility helpers preserved & upgraded to batched writes (no N+1 sequential awaits)
 
     suspend fun startQuizAttempt(
         subjectId: String,
@@ -300,37 +808,6 @@ class FirestoreRepository(
         }
     }
 
-    suspend fun saveQuizProgress(
-        attemptId: String,
-        answers: Map<String, Int>,
-        markedIds: List<String>,
-        currentIndex: Int,
-        remainingSeconds: Int
-    ): Result<Unit> {
-        val firestore = db ?: return Result.success(Unit)
-        val uid = auth?.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Sign in required"))
-        val path = "users/$uid/quiz_attempts/$attemptId"
-        return try {
-            val answersLong = answers.mapValues { it.value.toLong() }
-            firestore.document(path).update(
-                mapOf(
-                    "answers" to answersLong,
-                    "markedIds" to markedIds,
-                    "currentIndex" to currentIndex.toLong(),
-                    "remainingSeconds" to remainingSeconds.coerceAtLeast(0).toLong(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
     suspend fun submitQuizAttempt(
         attempt: QuizAttempt,
         mcqs: List<McqEntity>,
@@ -338,246 +815,79 @@ class FirestoreRepository(
         markedIds: List<String>,
         remainingSeconds: Int
     ): Result<QuizAttempt> {
-        // Authoritative calculation against MCQ correctIndex
         var correct = 0
         var incorrect = 0
         var skipped = 0
         for (mcq in mcqs) {
             val chosen = answers[mcq.id]
-            if (chosen == null) {
-                skipped++
-            } else if (chosen == mcq.correctIndex) {
-                correct++
-            } else {
-                incorrect++
+            when {
+                chosen == null -> skipped++
+                chosen == mcq.correctIndex -> correct++
+                else -> incorrect++
             }
         }
         val consumed = (attempt.durationSeconds - remainingSeconds.toLong()).coerceIn(0L, attempt.durationSeconds)
         val answersLong = answers.mapValues { it.value.toLong() }
 
-        val firestore = db
-        val firebaseAuth = auth
-        if (firestore == null || firebaseAuth == null) {
-            return Result.success(
-                attempt.copy(
-                    answers = answersLong,
-                    markedIds = markedIds,
-                    remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
-                    status = "COMPLETED",
-                    score = correct.toLong(),
-                    correctCount = correct.toLong(),
-                    incorrectCount = incorrect.toLong(),
-                    skippedCount = skipped.toLong(),
-                    timeConsumedSeconds = consumed
-                )
+        val updatedAttempt = attempt.copy(
+            answers = answersLong,
+            markedIds = markedIds,
+            remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
+            status = "COMPLETED",
+            score = correct.toLong(),
+            correctCount = correct.toLong(),
+            incorrectCount = incorrect.toLong(),
+            skippedCount = skipped.toLong(),
+            timeConsumedSeconds = consumed
+        )
+
+        if (db == null || auth == null) {
+            return Result.success(updatedAttempt)
+        }
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Sign in required"))
+        val now = System.currentTimeMillis()
+        val attemptEntity = QuizAttemptEntity(
+            id = attempt.id,
+            userId = uid,
+            subjectId = attempt.subjectId,
+            topicHi = attempt.topicHi,
+            setIndex = attempt.setIndex,
+            mode = attempt.mode,
+            questionIdsJson = com.example.data.local.encodeStringList(attempt.questionIds),
+            answersJson = com.example.data.local.encodeAnswersMap(answersLong),
+            markedIdsJson = com.example.data.local.encodeStringList(markedIds),
+            currentIndex = attempt.currentIndex,
+            remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
+            durationSeconds = attempt.durationSeconds,
+            status = "COMPLETED",
+            score = correct.toLong(),
+            correctCount = correct.toLong(),
+            incorrectCount = incorrect.toLong(),
+            skippedCount = skipped.toLong(),
+            timeConsumedSeconds = consumed,
+            createdAtMs = attempt.createdAt?.toDate()?.time ?: now,
+            updatedAtMs = now,
+            completedAtMs = now
+        )
+        val mistakeEntities = mcqs.mapNotNull { mcq ->
+            val chosen = answers[mcq.id] ?: return@mapNotNull null
+            val remoteId = sanitizeDocId(mcq.id)
+            MistakeRecordEntity(
+                id = "${uid}__${remoteId}",
+                remoteDocId = remoteId,
+                userId = uid,
+                mcqId = mcq.id.take(128),
+                subjectId = Taxonomy.normalizeSubjectId(mcq.subjectId) ?: "samanya_gyan",
+                topicHi = mcq.topicHi.take(200).ifBlank { "सामान्य" },
+                wrongCount = 1L,
+                lastSelectedIndex = chosen.toLong(),
+                status = if (chosen == mcq.correctIndex) "CORRECTED" else "WRONG",
+                createdAtMs = now,
+                updatedAtMs = now
             )
         }
-
-        val uid = firebaseAuth.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Sign in required"))
-        val attemptPath = "users/$uid/quiz_attempts/${attempt.id}"
-        return try {
-            // Prevent duplicate submission
-            val remote = firestore.document(attemptPath).get().await().toObject(QuizAttempt::class.java, estimate)
-            if (remote?.status == "COMPLETED") {
-                return Result.success(remote)
-            }
-
-            firestore.document(attemptPath).update(
-                mapOf(
-                    "answers" to answersLong,
-                    "markedIds" to markedIds,
-                    "remainingSeconds" to remainingSeconds.coerceAtLeast(0).toLong(),
-                    "status" to "COMPLETED",
-                    "score" to correct.toLong(),
-                    "correctCount" to correct.toLong(),
-                    "incorrectCount" to incorrect.toLong(),
-                    "skippedCount" to skipped.toLong(),
-                    "timeConsumedSeconds" to consumed,
-                    "completedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
-            // Update user cumulative totals
-            val answeredCount = (correct + incorrect).toLong()
-            if (answeredCount > 0L) {
-                val userRef = firestore.collection("users").document(uid)
-                userRef.update(
-                    mapOf(
-                        "totalSolved" to FieldValue.increment(answeredCount),
-                        "totalCorrect" to FieldValue.increment(correct.toLong()),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-
-            // Update mistake bank for wrong or corrected answers
-            for (mcq in mcqs) {
-                val chosen = answers[mcq.id] ?: continue
-                val mistakeId = mcq.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
-                val mistakeRef = firestore.collection("users").document(uid).collection("mistakes").document(mistakeId)
-                val existingSnap = mistakeRef.get().await()
-                if (chosen != mcq.correctIndex) {
-                    if (existingSnap.exists()) {
-                        mistakeRef.update(
-                            mapOf(
-                                "wrongCount" to FieldValue.increment(1L),
-                                "lastSelectedIndex" to chosen.toLong(),
-                                "status" to "WRONG",
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                    } else {
-                        mistakeRef.set(
-                            mapOf(
-                                "userId" to uid,
-                                "mcqId" to mcq.id,
-                                "subjectId" to mcq.subjectId,
-                                "topicHi" to mcq.topicHi.take(200),
-                                "wrongCount" to 1L,
-                                "lastSelectedIndex" to chosen.toLong(),
-                                "status" to "WRONG",
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                    }
-                } else if (existingSnap.exists() && existingSnap.getString("status") == "WRONG") {
-                    mistakeRef.update(
-                        mapOf(
-                            "status" to "CORRECTED",
-                            "lastSelectedIndex" to chosen.toLong(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                }
-            }
-
-            val updatedAttempt = attempt.copy(
-                answers = answersLong,
-                markedIds = markedIds,
-                remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
-                status = "COMPLETED",
-                score = correct.toLong(),
-                correctCount = correct.toLong(),
-                incorrectCount = incorrect.toLong(),
-                skippedCount = skipped.toLong(),
-                timeConsumedSeconds = consumed
-            )
-            Result.success(updatedAttempt)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, attemptPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun toggleBookmark(
-        itemType: String,
-        itemId: String,
-        subjectId: String,
-        topicHi: String,
-        titlePreview: String,
-        currentlyBookmarked: Boolean
-    ): Result<Boolean> {
-        val firestore = db ?: return Result.success(!currentlyBookmarked)
-        val uid = auth?.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Sign in required"))
-        val safeItemId = itemId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-        val docId = "${itemType}_$safeItemId".take(120)
-        val path = "users/$uid/bookmarks/$docId"
-        return try {
-            val docRef = firestore.document(path)
-            if (currentlyBookmarked) {
-                docRef.delete().await()
-                Result.success(false)
-            } else {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "itemType" to itemType,
-                        "itemId" to itemId.take(120),
-                        "subjectId" to (Taxonomy.normalizeSubjectId(subjectId) ?: "samanya_gyan"),
-                        "topicHi" to topicHi.take(200).ifBlank { "सामान्य" },
-                        "titlePreview" to titlePreview.take(280).ifBlank { itemId },
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-                Result.success(true)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun recordFlashcardReview(
-        cardId: String,
-        subjectId: String,
-        mastered: Boolean,
-        existing: FlashcardReview?
-    ): Result<Unit> {
-        val firestore = db ?: return Result.success(Unit)
-        val uid = auth?.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Sign in required"))
-        val safeId = cardId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
-        val path = "users/$uid/flashcard_reviews/$safeId"
-        return try {
-            val prevReps = existing?.repetitionCount ?: 0L
-            val prevEase = existing?.easeFactor ?: 2.5
-            val prevInterval = existing?.intervalDays ?: 0L
-
-            val newReps = if (mastered) prevReps + 1L else 0L
-            val newEase = if (mastered) (prevEase + 0.1).coerceAtMost(3.5) else (prevEase - 0.2).coerceAtLeast(1.3)
-            val newInterval = if (!mastered) {
-                0L
-            } else when (newReps) {
-                1L -> 1L
-                2L -> 3L
-                else -> (prevInterval.coerceAtLeast(1L) * newEase).toLong().coerceAtMost(180L)
-            }
-            val nextReviewMs = System.currentTimeMillis() + (newInterval * 86_400_000L)
-            val state = if (mastered) "MASTERED" else "AGAIN"
-
-            val docRef = firestore.document(path)
-            if (existing == null) {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "cardId" to safeId,
-                        "subjectId" to (Taxonomy.normalizeSubjectId(subjectId) ?: "samanya_gyan"),
-                        "reviewState" to state,
-                        "repetitionCount" to newReps,
-                        "easeFactor" to newEase,
-                        "intervalDays" to newInterval,
-                        "nextReviewEpochMs" to nextReviewMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            } else {
-                docRef.update(
-                    mapOf(
-                        "reviewState" to state,
-                        "repetitionCount" to newReps,
-                        "easeFactor" to newEase,
-                        "intervalDays" to newInterval,
-                        "nextReviewEpochMs" to nextReviewMs,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
+        return syncCompletedQuizAndMistakesBatched(uid, attemptEntity, mistakeEntities).map { updatedAttempt }
     }
 
     suspend fun submitQuestionReport(
@@ -725,11 +1035,19 @@ class FirestoreRepository(
         )
     }
 
+    /**
+     * Server-side aggregation query for total registered learners (1 read cost instead of N document reads).
+     */
     suspend fun fetchTotalUsersCount(): Int {
         val firestore = db ?: return 0
         return try {
             requireAdminUid()
-            firestore.collection("users").get().await().size()
+            firestore.collection("users")
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+                .count
+                .toInt()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -738,8 +1056,136 @@ class FirestoreRepository(
         }
     }
 
+    /**
+     * Publishes bulk-imported Notes, Flashcards, or MCQs directly to Firestore `published_content`
+     * in bounded WriteBatch chunks (<= 450 ops) with automatic retry/backoff so students receive
+     * all admin-imported content across devices.
+     */
+    suspend fun publishImportedBatchToFirestore(
+        importType: ImportType,
+        notes: List<NoteEntity> = emptyList(),
+        flashcards: List<FlashcardEntity> = emptyList(),
+        mcqs: List<McqEntity> = emptyList(),
+        maxBatchOps: Int = MAX_WRITE_BATCH_OPS,
+        maxRetries: Int = 3
+    ): Result<Int> {
+        val firestore = db
+        val firebaseAuth = auth
+        if (firestore == null || firebaseAuth == null) {
+            return Result.success(0)
+        }
+        return try {
+            val uid = requireAdminUid()
+            val payloads = mutableListOf<Pair<DocumentReference, Map<String, Any>>>()
+            val collection = firestore.collection("published_content")
+
+            when (importType) {
+                ImportType.NOTES -> {
+                    for (note in notes) {
+                        val docId = sanitizeDocId(note.id)
+                        val data = mutableMapOf<String, Any>(
+                            "contentType" to "NOTE",
+                            "subjectId" to (Taxonomy.normalizeSubjectId(note.subjectId) ?: "samanya_gyan"),
+                            "topicHi" to note.topicHi.take(200).ifBlank { "सामान्य" },
+                            "status" to "APPROVED",
+                            "source" to note.source.take(120).ifBlank { "bulk_json" },
+                            "isAutoAddedFromExam" to note.isAutoAddedFromExam,
+                            "isAiGenerated" to false,
+                            "isCurrentAffairs" to note.isCurrentAffairs,
+                            "titleHi" to note.titleHi.take(500).ifBlank { "नोट" },
+                            "contentHi" to note.contentHi.take(20000).ifBlank { note.titleHi.take(500) },
+                            "createdBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (note.titleEn.isNotBlank()) data["titleEn"] = note.titleEn.take(500)
+                        if (note.contentEn.isNotBlank()) data["contentEn"] = note.contentEn.take(20000)
+                        if (note.examSource.isNotBlank()) data["examSource"] = note.examSource.take(200)
+                        payloads.add(collection.document(docId) to data)
+                    }
+                }
+                ImportType.FLASHCARDS -> {
+                    for (card in flashcards) {
+                        val docId = sanitizeDocId(card.id)
+                        val data = mutableMapOf<String, Any>(
+                            "contentType" to "FLASHCARD",
+                            "subjectId" to (Taxonomy.normalizeSubjectId(card.subjectId) ?: "samanya_gyan"),
+                            "topicHi" to card.topicHi.take(200).ifBlank { "सामान्य" },
+                            "status" to "APPROVED",
+                            "source" to "bulk_json",
+                            "isAutoAddedFromExam" to false,
+                            "isAiGenerated" to false,
+                            "isCurrentAffairs" to false,
+                            "frontHi" to card.frontHi.take(2000).ifBlank { "फ्लैशकार्ड" },
+                            "backHi" to card.backHi.take(4000).ifBlank { card.frontHi.take(2000) },
+                            "createdBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (card.frontEn.isNotBlank()) data["frontEn"] = card.frontEn.take(2000)
+                        if (card.backEn.isNotBlank()) data["backEn"] = card.backEn.take(4000)
+                        payloads.add(collection.document(docId) to data)
+                    }
+                }
+                ImportType.MCQS -> {
+                    for (mcq in mcqs) {
+                        val docId = sanitizeDocId(mcq.id)
+                        val optsHi = mcq.optionsList().map { it.take(500).ifBlank { "-" } }
+                        if (optsHi.size != 4) continue
+                        val data = mutableMapOf<String, Any>(
+                            "contentType" to "MCQ",
+                            "subjectId" to (Taxonomy.normalizeSubjectId(mcq.subjectId) ?: "samanya_gyan"),
+                            "topicHi" to mcq.topicHi.take(200).ifBlank { "सामान्य" },
+                            "status" to "APPROVED",
+                            "source" to mcq.source.take(120).ifBlank { "bulk_json" },
+                            "isAutoAddedFromExam" to false,
+                            "isAiGenerated" to mcq.isAiGenerated,
+                            "isCurrentAffairs" to mcq.isCurrentAffairs,
+                            "questionHi" to mcq.questionHi.take(2000).ifBlank { "प्रश्न" },
+                            "optionsHi" to optsHi,
+                            "correctIndex" to mcq.correctIndex.coerceIn(0, 3).toLong(),
+                            "explanationHi" to mcq.explanationHi.take(10000),
+                            "createdBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (mcq.questionEn.isNotBlank()) data["questionEn"] = mcq.questionEn.take(2000)
+                        val optsEn = mcq.optionsEnList()
+                        if (optsEn.size == 4 && optsEn.all { it.isNotBlank() }) {
+                            data["optionsEn"] = optsEn.map { it.take(500) }
+                        }
+                        if (mcq.explanationEn.isNotBlank()) data["explanationEn"] = mcq.explanationEn.take(10000)
+                        if (mcq.examSource.isNotBlank()) data["examSource"] = mcq.examSource.take(200)
+                        if (mcq.difficulty.isNotBlank()) data["difficulty"] = mcq.difficulty.take(40)
+                        if (mcq.blueprintId.isNotBlank()) data["blueprintId"] = mcq.blueprintId.take(128)
+                        if (mcq.stemHash.isNotBlank()) data["stemHash"] = mcq.stemHash.take(128)
+                        payloads.add(collection.document(docId) to data)
+                    }
+                }
+            }
+
+            if (payloads.isEmpty()) return Result.success(0)
+
+            val ops = payloads.map { (ref, data) ->
+                { batch: WriteBatch -> batch.set(ref, data); Unit }
+            }
+            commitBatchOpsWithRetry(
+                firestore = firestore,
+                ops = ops,
+                maxBatchOps = maxBatchOps.coerceIn(1, MAX_WRITE_BATCH_OPS),
+                maxRetries = maxRetries.coerceIn(1, 5)
+            )
+            Result.success(payloads.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "published_content")
+            Result.failure(e)
+        }
+    }
+
     suspend fun syncAdminImportJob(job: ImportJobEntity): Result<Unit> {
-        val safeId = job.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
+        val safeId = sanitizeDocId(job.id)
         val path = "admin_import_jobs/$safeId"
         return try {
             val firestore = requireDb()
@@ -831,20 +1277,22 @@ class FirestoreRepository(
         return try {
             val firestore = requireDb()
             requireAdminUid()
-            var query: Query = firestore.collection("published_content")
+            var baseQuery: Query = firestore.collection("published_content")
             if (!contentType.isNullOrBlank()) {
-                query = query.whereEqualTo("contentType", contentType)
+                baseQuery = baseQuery.whereEqualTo("contentType", contentType)
             }
             if (!subjectId.isNullOrBlank()) {
-                query = query.whereEqualTo("subjectId", subjectId)
+                baseQuery = baseQuery.whereEqualTo("subjectId", subjectId)
             }
-            val docs = query.get().await().documents
             var deleted = 0
-            for (chunk in docs.chunked(400)) {
+            while (true) {
+                val docs = baseQuery.limit(400).get().await().documents
+                if (docs.isEmpty()) break
                 val batch = firestore.batch()
-                chunk.forEach { doc -> batch.delete(doc.reference) }
+                docs.forEach { doc -> batch.delete(doc.reference) }
                 batch.commit().await()
-                deleted += chunk.size
+                deleted += docs.size
+                if (docs.size < 400) break
             }
             Result.success(deleted)
         } catch (e: CancellationException) {
@@ -1006,16 +1454,20 @@ class FirestoreRepository(
         return try {
             val firestore = requireDb()
             requireAdminUid()
+            val batch = firestore.batch()
             for (oldId in currentApprovedIds) {
                 if (oldId != blueprintId) {
-                    firestore.collection("ai_pattern_blueprints").document(oldId).update(
+                    batch.update(
+                        firestore.collection("ai_pattern_blueprints").document(oldId),
                         mapOf("status" to "ARCHIVED", "updatedAt" to FieldValue.serverTimestamp())
-                    ).await()
+                    )
                 }
             }
-            firestore.document(path).update(
+            batch.update(
+                firestore.document(path),
                 mapOf("status" to "APPROVED", "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            )
+            batch.commit().await()
             logAdminAction("APPROVE_BLUEPRINT", "ai_pattern_blueprints", "Approved blueprint $blueprintId")
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1027,13 +1479,14 @@ class FirestoreRepository(
     }
 
     suspend fun enqueueReviewItems(items: List<AiReviewItem>): Result<Int> {
-        var saved = 0
+        if (items.isEmpty()) return Result.success(0)
         return try {
             val firestore = requireDb()
             val uid = requireAdminUid()
-            for (item in items) {
+            val ops = items.map { item ->
                 val id = "rev_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-                val path = "ai_review_queue/$id"
+                val docRef = firestore.document("ai_review_queue/$id")
+                @Suppress("UNCHECKED_CAST")
                 val payload = mutableMapOf<String, Any?>(
                     "itemType" to item.itemType,
                     "status" to "PENDING",
@@ -1057,10 +1510,10 @@ class FirestoreRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null } as Map<String, Any>
-                firestore.document(path).set(payload).await()
-                saved++
+                { batch: WriteBatch -> batch.set(docRef, payload); Unit }
             }
-            Result.success(saved)
+            commitBatchOpsWithRetry(firestore, ops)
+            Result.success(items.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1124,8 +1577,7 @@ class FirestoreRepository(
             if (!isNote) reviewUpdates["correctIndex"] = resolvedCi.coerceIn(0L, 3L)
             if (explanationHi != null) reviewUpdates["explanationHi"] = explanationHi.take(9500)
 
-            firestore.document(revPath).update(reviewUpdates).await()
-
+            @Suppress("UNCHECKED_CAST")
             val pubPayload = mutableMapOf<String, Any?>(
                 "contentType" to if (isNote) "NOTE" else "MCQ",
                 "subjectId" to (Taxonomy.normalizeSubjectId(item.subjectId) ?: "samanya_gyan"),
@@ -1151,7 +1603,10 @@ class FirestoreRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
 
-            firestore.document(pubPath).set(pubPayload).await()
+            val batch = firestore.batch()
+            batch.update(firestore.document(revPath), reviewUpdates)
+            batch.set(firestore.document(pubPath), pubPayload)
+            batch.commit().await()
             logAdminAction("APPROVE_${item.itemType}", "ai_review_queue", "Published $pubId to learners")
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1202,6 +1657,43 @@ class FirestoreRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
         }
+    }
+
+    private suspend fun commitBatchOpsWithRetry(
+        firestore: FirebaseFirestore,
+        ops: List<(WriteBatch) -> Unit>,
+        maxBatchOps: Int = MAX_WRITE_BATCH_OPS,
+        maxRetries: Int = 3
+    ) {
+        if (ops.isEmpty()) return
+        val safeChunkSize = maxBatchOps.coerceIn(1, MAX_WRITE_BATCH_OPS)
+        for (chunk in ops.chunked(safeChunkSize)) {
+            var attempt = 0
+            while (true) {
+                attempt++
+                try {
+                    val batch = firestore.batch()
+                    chunk.forEach { op -> op(batch) }
+                    batch.commit().await()
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val nonRetryable = e is FirebaseFirestoreException && e.code in setOf(
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                        FirebaseFirestoreException.Code.UNAUTHENTICATED,
+                        FirebaseFirestoreException.Code.INVALID_ARGUMENT
+                    )
+                    if (nonRetryable || attempt >= maxRetries) throw e
+                    delay(350L * attempt)
+                }
+            }
+        }
+    }
+
+    private fun compareTimestamps(a: Timestamp, b: Timestamp): Int {
+        val secCmp = a.seconds.compareTo(b.seconds)
+        return if (secCmp != 0) secCmp else a.nanoseconds.compareTo(b.nanoseconds)
     }
 
     private fun unwrapAndLog(error: Throwable, op: OperationType, path: String, expectedUid: String) {

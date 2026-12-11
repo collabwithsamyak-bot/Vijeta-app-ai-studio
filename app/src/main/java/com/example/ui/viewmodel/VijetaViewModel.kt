@@ -12,6 +12,7 @@ import com.example.data.local.FlashcardEntity
 import com.example.data.local.McqEntity
 import com.example.data.local.SubjectInventory
 import com.example.data.local.TopicSearchRow
+import com.example.data.local.UserProgressRepository
 import com.example.data.remote.BookmarkRecord
 import com.example.data.remote.FirestoreRepository
 import com.example.data.remote.FlashcardReview
@@ -115,7 +116,8 @@ class VijetaViewModel(
     private val firestoreRepo: FirestoreRepository,
     private val prefs: UserPreferences,
     val currentUserId: String,
-    private val aiRepo: AiExamBrainRepository = AiExamBrainRepository()
+    private val aiRepo: AiExamBrainRepository = AiExamBrainRepository(),
+    private val progressRepo: UserProgressRepository = UserProgressRepository(contentRepo.database, firestoreRepo)
 ) : ViewModel() {
 
     private val _isSeeding = MutableStateFlow(true)
@@ -139,18 +141,8 @@ class VijetaViewModel(
             }
         )
 
-    val userProfile: StateFlow<UserProfile?> = firestoreRepo.observeUserProfile(currentUserId)
-        .catch { err ->
-            unwrapFirestoreFlowError("userProfile", err)
-            emit(null)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-    val quizHistory: StateFlow<List<QuizAttempt>> = firestoreRepo.observeQuizHistory(currentUserId)
-        .catch { err ->
-            unwrapFirestoreFlowError("quizHistory", err)
-            emit(emptyList())
-        }
+    // Unlimited local Room SSOT for quiz history, mistakes, bookmarks, and SRS reviews
+    val quizHistory: StateFlow<List<QuizAttempt>> = progressRepo.observeQuizHistory(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeUnfinishedAttempt: StateFlow<QuizAttempt?> = quizHistory.map { list ->
@@ -161,30 +153,36 @@ class VijetaViewModel(
         list.filter { it.status == "COMPLETED" }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val mistakes: StateFlow<List<MistakeRecord>> = firestoreRepo.observeMistakes(currentUserId)
-        .catch { err ->
-            unwrapFirestoreFlowError("mistakes", err)
-            emit(emptyList())
-        }
+    val userProfile: StateFlow<UserProfile?> = combine(
+        firestoreRepo.observeUserProfile(currentUserId).catch { err ->
+            unwrapFirestoreFlowError("userProfile", err)
+            emit(null)
+        },
+        completedAttempts
+    ) { remote, attempts ->
+        val localSolved = attempts.sumOf { it.correctCount + it.incorrectCount }
+        val localCorrect = attempts.sumOf { it.correctCount }
+        val base = remote ?: UserProfile(
+            userId = currentUserId,
+            displayName = if (currentUserId == "offline_demo_user") "विजेता अभ्यर्थी (ऑफ़लाइन डेमो)" else "विजेता अभ्यर्थी"
+        )
+        base.copy(
+            totalSolved = maxOf(base.totalSolved, localSolved),
+            totalCorrect = maxOf(base.totalCorrect, localCorrect)
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val mistakes: StateFlow<List<MistakeRecord>> = progressRepo.observeMistakes(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val bookmarks: StateFlow<List<BookmarkRecord>> = firestoreRepo.observeBookmarks(currentUserId)
-        .catch { err ->
-            unwrapFirestoreFlowError("bookmarks", err)
-            emit(emptyList())
-        }
+    val bookmarks: StateFlow<List<BookmarkRecord>> = progressRepo.observeBookmarks(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val flashcardReviews: StateFlow<Map<String, FlashcardReview>> =
-        firestoreRepo.observeFlashcardReviews(currentUserId)
-            .map { list -> list.associateBy { it.cardId } }
-            .catch { err ->
-                unwrapFirestoreFlowError("flashcardReviews", err)
-                emit(emptyMap())
-            }
+        progressRepo.observeFlashcardReviews(currentUserId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    // Analytics derived from real completed attempts & mistakes
+    // Analytics derived from full local Room history (never truncated at 60 attempts)
     val subjectAnalytics: StateFlow<List<SubjectAnalytics>> =
         combine(completedAttempts, mistakes) { attempts, _ ->
             Taxonomy.SUBJECTS.map { sub ->
@@ -240,12 +238,30 @@ class VijetaViewModel(
                 _errorBanner.value = friendlyFirestoreMessage(it)
             }
             _isAdmin.value = firestoreRepo.checkIsAdmin()
+            progressRepo.syncAndReconcile(currentUserId)
         }
         viewModelScope.launch {
-            firestoreRepo.observeApprovedPublishedContent()
-                .catch { err -> unwrapFirestoreFlowError("publishedContent", err) }
-                .collect { items ->
-                    contentRepo.syncApprovedPublishedContent(items)
+            if (!firestoreRepo.isFirebaseAvailable || currentUserId == "offline_demo_user") return@launch
+            var latestCursor = prefs.getLastSyncedUpdatedAt()
+            firestoreRepo.syncPublishedContentDelta(since = latestCursor, pageSize = 200) { items, pageMaxTs ->
+                contentRepo.syncApprovedPublishedContent(items)
+                if (pageMaxTs != null) {
+                    prefs.setLastSyncedUpdatedAt(pageMaxTs)
+                    latestCursor = pageMaxTs
+                }
+            }.onFailure { err ->
+                unwrapFirestoreFlowError("publishedContentDelta", err)
+            }
+
+            firestoreRepo.observePublishedContentDeltaTail(since = latestCursor)
+                .catch { err -> unwrapFirestoreFlowError("publishedContentTail", err) }
+                .collect { (items, maxTs) ->
+                    if (items.isNotEmpty()) {
+                        contentRepo.syncApprovedPublishedContent(items)
+                        if (maxTs != null) {
+                            prefs.setLastSyncedUpdatedAt(maxTs)
+                        }
+                    }
                 }
         }
     }
@@ -426,7 +442,8 @@ class VijetaViewModel(
         mcqs: List<McqEntity>
     ) {
         val duration = mcqs.size * 60 // 60 sec per question (25 mins for 25 Qs)
-        val res = firestoreRepo.startQuizAttempt(
+        val res = progressRepo.startQuizAttempt(
+            userId = currentUserId,
             subjectId = subjectId,
             topicHi = topicHi,
             setIndex = setIndex,
@@ -434,19 +451,7 @@ class VijetaViewModel(
             questionIds = mcqs.map { it.id },
             durationSeconds = duration
         )
-        res.onSuccess { attemptId ->
-            val attempt = QuizAttempt(
-                id = attemptId,
-                userId = currentUserId,
-                subjectId = subjectId,
-                topicHi = topicHi,
-                setIndex = setIndex.toLong(),
-                mode = mode,
-                questionIds = mcqs.map { it.id },
-                durationSeconds = duration.toLong(),
-                remainingSeconds = duration.toLong(),
-                status = "IN_PROGRESS"
-            )
+        res.onSuccess { attempt ->
             _activeQuiz.value = ActiveQuizUiState(
                 attempt = attempt,
                 mcqs = mcqs,
@@ -662,7 +667,8 @@ class VijetaViewModel(
     private suspend fun persistCurrentQuizProgress() {
         val state = _activeQuiz.value ?: return
         if (state.completedAttempt != null || state.isSubmitting) return
-        firestoreRepo.saveQuizProgress(
+        progressRepo.saveQuizProgress(
+            userId = currentUserId,
             attemptId = state.attempt.id,
             answers = state.answers,
             markedIds = state.markedIds.toList(),
@@ -678,7 +684,8 @@ class VijetaViewModel(
         _activeQuiz.update { it?.copy(isSubmitting = true) }
 
         viewModelScope.launch {
-            val res = firestoreRepo.submitQuizAttempt(
+            val res = progressRepo.submitQuizAttempt(
+                userId = currentUserId,
                 attempt = state.attempt,
                 mcqs = state.mcqs,
                 answers = state.answers,
@@ -702,7 +709,10 @@ class VijetaViewModel(
     }
 
     fun closeQuizSession() {
-        viewModelScope.launch { persistCurrentQuizProgress() }
+        viewModelScope.launch {
+            persistCurrentQuizProgress()
+            progressRepo.syncPendingOnly(currentUserId)
+        }
         timerJob?.cancel()
         explanationJob?.cancel()
         _activeQuiz.value = null
@@ -717,7 +727,8 @@ class VijetaViewModel(
     ) {
         val currentlySaved = bookmarks.value.any { it.itemType == itemType && it.itemId == itemId }
         viewModelScope.launch {
-            firestoreRepo.toggleBookmark(
+            progressRepo.toggleBookmark(
+                userId = currentUserId,
                 itemType = itemType,
                 itemId = itemId,
                 subjectId = subjectId,
@@ -733,14 +744,12 @@ class VijetaViewModel(
     }
 
     fun reviewFlashcard(card: FlashcardEntity, mastered: Boolean) {
-        val safeId = card.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
-        val existing = flashcardReviews.value[safeId]
         viewModelScope.launch {
-            firestoreRepo.recordFlashcardReview(
+            progressRepo.recordFlashcardReview(
+                userId = currentUserId,
                 cardId = card.id,
                 subjectId = card.subjectId,
-                mastered = mastered,
-                existing = existing
+                mastered = mastered
             ).onFailure {
                 _errorBanner.value = friendlyFirestoreMessage(it)
             }

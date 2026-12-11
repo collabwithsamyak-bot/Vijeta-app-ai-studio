@@ -492,6 +492,7 @@ class BulkImportEngine(
         retryFailedOnly: Boolean = false,
         allowDuplicateFile: Boolean = true,
         onBatchProgress: suspend (ImportJobEntity) -> Unit = {},
+        onBatchPublish: (suspend (ImportType, List<NoteEntity>, List<FlashcardEntity>, List<McqEntity>) -> Result<Unit>)? = null,
         batchFailureInjector: ((batchIndex: Int) -> Boolean)? = null
     ): Result<ImportJobEntity> = importMutex.withLock {
         withContext(Dispatchers.IO) {
@@ -575,6 +576,9 @@ class BulkImportEngine(
                         when (importType) {
                             ImportType.NOTES -> {
                                 val chunk = readNotesChunk(chunkFile)
+                                if (chunk.isNotEmpty() && onBatchPublish != null) {
+                                    onBatchPublish(ImportType.NOTES, chunk, emptyList(), emptyList()).getOrThrow()
+                                }
                                 db.withTransaction {
                                     noteDao.upsertAll(chunk)
                                     batchImported = chunk.size
@@ -593,6 +597,9 @@ class BulkImportEngine(
                             }
                             ImportType.FLASHCARDS -> {
                                 val chunk = readFlashcardsChunk(chunkFile)
+                                if (chunk.isNotEmpty() && onBatchPublish != null) {
+                                    onBatchPublish(ImportType.FLASHCARDS, emptyList(), chunk, emptyList()).getOrThrow()
+                                }
                                 db.withTransaction {
                                     flashcardDao.upsertAll(chunk)
                                     batchImported = chunk.size
@@ -613,15 +620,20 @@ class BulkImportEngine(
                                 val chunk = readMcqsChunk(chunkFile)
                                 val accepted = if (skipDuplicates) {
                                     chunk.filter { mcq ->
-                                        if (existingStems.add(mcq.stemHash)) true
+                                        if (mcq.stemHash !in existingStems) true
                                         else {
                                             batchSkipped++
                                             false
                                         }
-                                    }
+                                    }.distinctBy { it.stemHash }
                                 } else {
                                     chunk
                                 }
+                                batchSkipped = chunk.size - accepted.size
+                                if (accepted.isNotEmpty() && onBatchPublish != null) {
+                                    onBatchPublish(ImportType.MCQS, emptyList(), emptyList(), accepted).getOrThrow()
+                                }
+                                accepted.forEach { existingStems.add(it.stemHash) }
                                 db.withTransaction {
                                     if (accepted.isNotEmpty()) {
                                         mcqDao.upsertAll(accepted)

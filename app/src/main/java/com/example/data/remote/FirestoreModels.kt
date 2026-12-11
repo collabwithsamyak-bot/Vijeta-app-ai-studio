@@ -95,7 +95,7 @@ data class FlashcardReview(
 @IgnoreExtraProperties
 data class PublishedContent(
     @DocumentId val id: String = "",
-    val contentType: String = "NOTE", // NOTE | MCQ
+    val contentType: String = "NOTE", // NOTE | MCQ | FLASHCARD
     val subjectId: String = "",
     val topicHi: String = "",
     val status: String = "APPROVED",
@@ -108,10 +108,19 @@ data class PublishedContent(
     val isCurrentAffairs: Boolean = false,
     val titleHi: String? = null,
     val contentHi: String? = null,
+    val titleEn: String? = null,
+    val contentEn: String? = null,
+    val frontHi: String? = null,
+    val backHi: String? = null,
+    val frontEn: String? = null,
+    val backEn: String? = null,
     val questionHi: String? = null,
     val optionsHi: List<String> = emptyList(),
     val correctIndex: Long? = null,
     val explanationHi: String? = null,
+    val questionEn: String? = null,
+    val optionsEn: List<String> = emptyList(),
+    val explanationEn: String? = null,
     val examSource: String? = null,
     val difficulty: String? = null,
     val pageRef: String? = null,

@@ -13,10 +13,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FlashcardEntity::class,
         McqEntity::class,
         ImportJobEntity::class,
-        ImportBatchEntity::class
+        ImportBatchEntity::class,
+        QuizAttemptEntity::class,
+        MistakeRecordEntity::class,
+        BookmarkEntity::class,
+        FlashcardReviewEntity::class
     ],
-    version = 3,
-    exportSchema = false
+    version = 4,
+    exportSchema = true
 )
 abstract class VijetaDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
@@ -24,6 +28,10 @@ abstract class VijetaDatabase : RoomDatabase() {
     abstract fun mcqDao(): McqDao
     abstract fun importJobDao(): ImportJobDao
     abstract fun importBatchDao(): ImportBatchDao
+    abstract fun quizAttemptDao(): QuizAttemptDao
+    abstract fun mistakeRecordDao(): MistakeRecordDao
+    abstract fun bookmarkDao(): BookmarkDao
+    abstract fun flashcardReviewDao(): FlashcardReviewDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -71,6 +79,108 @@ abstract class VijetaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS quiz_attempts (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        userId TEXT NOT NULL,
+                        subjectId TEXT NOT NULL,
+                        topicHi TEXT NOT NULL,
+                        setIndex INTEGER NOT NULL,
+                        mode TEXT NOT NULL,
+                        questionIdsJson TEXT NOT NULL,
+                        answersJson TEXT NOT NULL,
+                        markedIdsJson TEXT NOT NULL,
+                        currentIndex INTEGER NOT NULL,
+                        remainingSeconds INTEGER NOT NULL,
+                        durationSeconds INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        score INTEGER NOT NULL,
+                        correctCount INTEGER NOT NULL,
+                        incorrectCount INTEGER NOT NULL,
+                        skippedCount INTEGER NOT NULL,
+                        timeConsumedSeconds INTEGER NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        completedAtMs INTEGER,
+                        syncStatus TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_quiz_attempts_userId_updatedAtMs ON quiz_attempts(userId, updatedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_quiz_attempts_userId_status ON quiz_attempts(userId, status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_quiz_attempts_userId_syncStatus ON quiz_attempts(userId, syncStatus)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS mistake_records (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        remoteDocId TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        mcqId TEXT NOT NULL,
+                        subjectId TEXT NOT NULL,
+                        topicHi TEXT NOT NULL,
+                        wrongCount INTEGER NOT NULL,
+                        lastSelectedIndex INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_mistake_records_userId_updatedAtMs ON mistake_records(userId, updatedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_mistake_records_userId_status ON mistake_records(userId, status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_mistake_records_userId_syncStatus ON mistake_records(userId, syncStatus)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS bookmarks (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        remoteDocId TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        itemType TEXT NOT NULL,
+                        itemId TEXT NOT NULL,
+                        subjectId TEXT NOT NULL,
+                        topicHi TEXT NOT NULL,
+                        titlePreview TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        isDeleted INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_userId_createdAtMs ON bookmarks(userId, createdAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_userId_isDeleted ON bookmarks(userId, isDeleted)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_userId_syncStatus ON bookmarks(userId, syncStatus)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS flashcard_reviews (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        remoteDocId TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        cardId TEXT NOT NULL,
+                        subjectId TEXT NOT NULL,
+                        reviewState TEXT NOT NULL,
+                        repetitionCount INTEGER NOT NULL,
+                        easeFactor REAL NOT NULL,
+                        intervalDays INTEGER NOT NULL,
+                        nextReviewEpochMs INTEGER NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_flashcard_reviews_userId_updatedAtMs ON flashcard_reviews(userId, updatedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_flashcard_reviews_userId_reviewState ON flashcard_reviews(userId, reviewState)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_flashcard_reviews_userId_syncStatus ON flashcard_reviews(userId, syncStatus)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VijetaDatabase? = null
 
@@ -81,7 +191,7 @@ abstract class VijetaDatabase : RoomDatabase() {
                     VijetaDatabase::class.java,
                     "vijeta_gk.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

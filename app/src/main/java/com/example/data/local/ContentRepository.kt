@@ -66,6 +66,7 @@ class ContentRepository(
     private val context: Context,
     private val db: VijetaDatabase
 ) {
+    internal val database: VijetaDatabase get() = db
     private val noteDao = db.noteDao()
     private val flashcardDao = db.flashcardDao()
     private val mcqDao = db.mcqDao()
@@ -303,62 +304,96 @@ class ContentRepository(
         }
     }
 
-    // Sync approved cloud notes and AI MCQs into Room so learners see them seamlessly
+    // Sync approved cloud notes, flashcards, and MCQs into Room so learners see them seamlessly
     suspend fun syncApprovedPublishedContent(items: List<PublishedContent>) {
         if (items.isEmpty()) return
         withContext(Dispatchers.IO) {
             val notes = mutableListOf<NoteEntity>()
+            val flashcards = mutableListOf<FlashcardEntity>()
             val mcqs = mutableListOf<McqEntity>()
             for (item in items) {
                 if (item.status != "APPROVED") continue
                 val sid = Taxonomy.normalizeSubjectId(item.subjectId) ?: continue
                 if (item.isCurrentAffairs && !FeatureFlags.ENABLE_CURRENT_AFFAIRS) continue
-                if (item.contentType == "NOTE") {
-                    notes.add(
-                        NoteEntity(
-                            id = "pub_${item.id}",
-                            titleHi = item.titleHi.orEmpty().ifBlank { item.topicHi },
-                            contentHi = item.contentHi.orEmpty(),
-                            subjectId = sid,
-                            topicHi = item.topicHi,
-                            isCurrentAffairs = item.isCurrentAffairs,
-                            isAutoAddedFromExam = item.isAutoAddedFromExam,
-                            examSource = item.examSource.orEmpty(),
-                            source = item.source,
-                            createdAt = item.createdAt?.toDate()?.time ?: System.currentTimeMillis()
-                        )
-                    )
-                } else if (item.contentType == "MCQ" && item.optionsHi.size == 4) {
-                    val ci = (item.correctIndex ?: 0L).toInt().coerceIn(0, 3)
-                    val qHi = item.questionHi.orEmpty()
-                    if (qHi.isNotBlank()) {
-                        mcqs.add(
-                            McqEntity(
-                                id = "pub_${item.id}",
-                                questionHi = qHi,
-                                option0Hi = item.optionsHi[0],
-                                option1Hi = item.optionsHi[1],
-                                option2Hi = item.optionsHi[2],
-                                option3Hi = item.optionsHi[3],
-                                correctIndex = ci,
-                                explanationHi = item.explanationHi.orEmpty(),
+                val localId = if (item.id.startsWith("imp_") || item.id.startsWith("pub_")) item.id else "pub_${item.id}"
+                when (item.contentType) {
+                    "NOTE" -> {
+                        notes.add(
+                            NoteEntity(
+                                id = localId,
+                                titleHi = item.titleHi.orEmpty().ifBlank { item.topicHi },
+                                contentHi = item.contentHi.orEmpty(),
+                                titleEn = item.titleEn.orEmpty(),
+                                contentEn = item.contentEn.orEmpty(),
                                 subjectId = sid,
                                 topicHi = item.topicHi,
-                                source = item.source,
-                                isAiGenerated = item.isAiGenerated,
                                 isCurrentAffairs = item.isCurrentAffairs,
+                                isAutoAddedFromExam = item.isAutoAddedFromExam,
                                 examSource = item.examSource.orEmpty(),
-                                difficulty = item.difficulty ?: "मध्यम",
-                                blueprintId = item.blueprintId.orEmpty(),
-                                stemHash = item.stemHash ?: Taxonomy.sha256Hex(Taxonomy.normalizeStemForDedup(qHi)),
+                                source = item.source,
                                 createdAt = item.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                             )
                         )
+                    }
+                    "FLASHCARD" -> {
+                        val fHi = item.frontHi.orEmpty()
+                        val bHi = item.backHi.orEmpty()
+                        if (fHi.isNotBlank() && bHi.isNotBlank()) {
+                            flashcards.add(
+                                FlashcardEntity(
+                                    id = localId,
+                                    frontHi = fHi,
+                                    backHi = bHi,
+                                    frontEn = item.frontEn.orEmpty(),
+                                    backEn = item.backEn.orEmpty(),
+                                    subjectId = sid,
+                                    topicHi = item.topicHi.ifBlank { Taxonomy.getSubjectTitleHi(sid) },
+                                    createdAt = item.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                    "MCQ" -> {
+                        if (item.optionsHi.size == 4) {
+                            val ci = (item.correctIndex ?: 0L).toInt().coerceIn(0, 3)
+                            val qHi = item.questionHi.orEmpty()
+                            if (qHi.isNotBlank()) {
+                                mcqs.add(
+                                    McqEntity(
+                                        id = localId,
+                                        questionHi = qHi,
+                                        option0Hi = item.optionsHi[0],
+                                        option1Hi = item.optionsHi[1],
+                                        option2Hi = item.optionsHi[2],
+                                        option3Hi = item.optionsHi[3],
+                                        correctIndex = ci,
+                                        explanationHi = item.explanationHi.orEmpty(),
+                                        subjectId = sid,
+                                        topicHi = item.topicHi,
+                                        questionEn = item.questionEn.orEmpty(),
+                                        explanationEn = item.explanationEn.orEmpty(),
+                                        source = item.source,
+                                        isAiGenerated = item.isAiGenerated,
+                                        isCurrentAffairs = item.isCurrentAffairs,
+                                        examSource = item.examSource.orEmpty(),
+                                        difficulty = item.difficulty ?: "मध्यम",
+                                        blueprintId = item.blueprintId.orEmpty(),
+                                        stemHash = item.stemHash ?: Taxonomy.sha256Hex(Taxonomy.normalizeStemForDedup(qHi)),
+                                        createdAt = item.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                                        option0En = item.optionsEn.getOrElse(0) { "" },
+                                        option1En = item.optionsEn.getOrElse(1) { "" },
+                                        option2En = item.optionsEn.getOrElse(2) { "" },
+                                        option3En = item.optionsEn.getOrElse(3) { "" }
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
             db.withTransaction {
                 if (notes.isNotEmpty()) noteDao.upsertAll(notes)
+                if (flashcards.isNotEmpty()) flashcardDao.upsertAll(flashcards)
                 if (mcqs.isNotEmpty()) mcqDao.upsertAll(mcqs)
             }
         }
@@ -582,6 +617,7 @@ class ContentRepository(
         retryFailedOnly: Boolean = false,
         allowDuplicateFile: Boolean = true,
         onBatchProgress: suspend (ImportJobEntity) -> Unit = {},
+        onBatchPublish: (suspend (ImportType, List<NoteEntity>, List<FlashcardEntity>, List<McqEntity>) -> Result<Unit>)? = null,
         batchFailureInjector: ((batchIndex: Int) -> Boolean)? = null
     ): Result<ImportJobEntity> = bulkImportEngine.runOrResumeJob(
         jobId = jobId,
@@ -591,6 +627,7 @@ class ContentRepository(
         retryFailedOnly = retryFailedOnly,
         allowDuplicateFile = allowDuplicateFile,
         onBatchProgress = onBatchProgress,
+        onBatchPublish = onBatchPublish,
         batchFailureInjector = batchFailureInjector
     )
 
