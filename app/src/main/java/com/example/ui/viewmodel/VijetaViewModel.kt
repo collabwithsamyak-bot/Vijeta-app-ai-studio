@@ -43,6 +43,8 @@ enum class MistakeFilter(val labelHi: String) {
 enum class SolutionFilter(val labelHi: String) {
     ALL("सभी"),
     WRONG("गलत"),
+    CORRECT("सही"),
+    UNATTEMPTED("छोड़े"),
     SAVED("सहेजे गए")
 }
 
@@ -525,19 +527,33 @@ class VijetaViewModel(
         }
     }
 
-    fun toggleQuizLanguage() {
+    fun toggleQuizLanguage(targetMcqId: String? = null) {
         val state = _activeQuiz.value ?: return
         val nextEnglish = !state.isEnglishMode
         _activeQuiz.update { it?.copy(isEnglishMode = nextEnglish) }
         if (!nextEnglish) return
-        translateCurrentIfNeeded(showOfflineToast = true)
+        val resolvedId = targetMcqId ?: state.mcqs.getOrNull(state.currentIndex)?.id ?: return
+        translateMcqIfNeeded(resolvedId, showOfflineToast = true)
+    }
+
+    fun ensureQuestionEnglish(mcqId: String) {
+        val state = _activeQuiz.value ?: return
+        if (!state.isEnglishMode) return
+        translateMcqIfNeeded(mcqId, showOfflineToast = false)
     }
 
     private fun translateCurrentIfNeeded(showOfflineToast: Boolean = false) {
         val state = _activeQuiz.value ?: return
         if (!state.isEnglishMode) return
         val currentMcq = state.mcqs.getOrNull(state.currentIndex) ?: return
-        if (currentMcq.hasEnglishContent()) return
+        translateMcqIfNeeded(currentMcq.id, showOfflineToast = showOfflineToast)
+    }
+
+    private fun translateMcqIfNeeded(mcqId: String, showOfflineToast: Boolean = false) {
+        val state = _activeQuiz.value ?: return
+        if (!state.isEnglishMode) return
+        val targetMcq = state.mcqs.firstOrNull { it.id == mcqId } ?: return
+        if (targetMcq.hasEnglishContent()) return
 
         if (!firestoreRepo.isFirebaseAvailable) {
             if (showOfflineToast) {
@@ -548,10 +564,10 @@ class VijetaViewModel(
 
         viewModelScope.launch {
             _activeQuiz.update { it?.copy(isTranslatingQuestion = true) }
-            val translated = aiRepo.translateMcqToEnglish(currentMcq, firebaseReady = true)
+            val translated = aiRepo.translateMcqToEnglish(targetMcq, firebaseReady = true)
             if (translated != null) {
                 contentRepo.updateMcqEnglishContent(
-                    mcqId = currentMcq.id,
+                    mcqId = targetMcq.id,
                     questionEn = translated.questionEn,
                     optionsEn = translated.optionsEn,
                     explanationEn = translated.explanationEn
@@ -559,7 +575,7 @@ class VijetaViewModel(
                 _activeQuiz.update { cur ->
                     cur ?: return@update null
                     val updatedList = cur.mcqs.map { m ->
-                        if (m.id == currentMcq.id) {
+                        if (m.id == targetMcq.id) {
                             m.copy(
                                 questionEn = translated.questionEn,
                                 option0En = translated.optionsEn[0],

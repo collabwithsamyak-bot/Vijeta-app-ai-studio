@@ -590,8 +590,14 @@ class AiExamBrainRepository {
                 val prompt = """
                     You are an expert RPSC/RSSB Rajasthan GK educator.
                     For each MCQ below, its original explanation was missing or a cross-reference like "उपर्युक्त प्रश्न की व्याख्या देखें".
-                    Write a clear, self-contained, accurate 2-3 sentence Hindi (Devanagari) explanation ('explanation_hi') grounded in the Reference Notes and matching the verified Correct Option.
-                    Never write cross-references like "उपर्युक्त प्रश्न", "ऊपर देखें", or page numbers. Always explain the actual historical/geographical/polity fact clearly for students.
+                    Write a clear, self-contained, accurate Hindi (Devanagari) explanation ('explanation_hi') grounded in the Reference Notes and matching the verified Correct Option.
+                    Format each explanation_hi cleanly using these exact section labels and bullet lines:
+                    मुख्य बिंदु:
+                    • [Main factual reason explaining the correct option]
+                    • [Supporting date, ruler, location, or scheme detail]
+                    अतिरिक्त जानकारी:
+                    • [1-2 concise related Rajasthan GK exam facts]
+                    Never write cross-references like "उपर्युक्त प्रश्न", "ऊपर देखें", or page numbers.
 
                     MCQs:
                     $payload
@@ -652,14 +658,35 @@ class AiExamBrainRepository {
             }
         }.sortedByDescending { it.first }
 
-        val bestMatch = scoredLines.firstOrNull { it.first >= 2 }
-        if (bestMatch != null) {
-            val snippet = bestMatch.second.take(260).trimEnd('।') + "।"
-            return if (correctAns.isNotBlank() && !snippet.contains(correctAns, ignoreCase = true)) {
-                "सही उत्तर '${correctAns}' है। $snippet (${bestMatch.third})"
-            } else {
-                "$snippet (${bestMatch.third})"
+        val bestMatches = scoredLines.filter { it.first >= 2 }.take(3)
+        val cleanTopic = mcq.topicHi.replace(Regex("^\\d+\\.\\s*"), "").trim()
+        val extraNote = matchingNotes.firstOrNull { n ->
+            bestMatches.none { it.third == n.titleHi }
+        } ?: matchingNotes.firstOrNull()
+        val extraFact = extraNote?.contentHi
+            ?.split('\n', '।')
+            ?.map { it.trim().trimStart('•', '-', ' ') }
+            ?.firstOrNull { line ->
+                line.length >= 24 && bestMatches.none { it.second == line }
             }
+            ?.take(180)
+            ?.trimEnd('।')
+
+        if (bestMatches.isNotEmpty()) {
+            return buildString {
+                appendLine("मुख्य बिंदु:")
+                bestMatches.forEach { (_, line, title) ->
+                    val snippet = line.take(220).trimEnd('।')
+                    appendLine("• $snippet। ($title)")
+                }
+                if (!extraFact.isNullOrBlank()) {
+                    appendLine("अतिरिक्त जानकारी:")
+                    append("• संदर्भ (${extraNote.titleHi}): $extraFact।")
+                } else if (cleanTopic.isNotBlank()) {
+                    appendLine("अतिरिक्त जानकारी:")
+                    append("• यह तथ्य ${Taxonomy.getSubjectTitleHi(mcq.subjectId)} के '$cleanTopic' प्रकरण से संबंधित है।")
+                }
+            }.trim()
         }
 
         val fallbackNote = matchingNotes.firstOrNull()
@@ -670,17 +697,18 @@ class AiExamBrainRepository {
             ?.take(200)
             ?.trimEnd('।')
 
-        val cleanTopic = mcq.topicHi.replace(Regex("^\\d+\\.\\s*"), "").trim()
         return buildString {
+            appendLine("मुख्य बिंदु:")
             if (correctAns.isNotBlank()) {
-                append("इस प्रश्न का सही उत्तर '${correctAns}' है")
+                append("• सही उत्तर '${correctAns}' है")
                 if (cleanTopic.isNotBlank()) append(" (प्रकरण: $cleanTopic)")
-                append("। ")
+                appendLine("।")
             }
             if (!fallbackFact.isNullOrBlank()) {
-                append("संदर्भ तथ्य (${fallbackNote.titleHi}): $fallbackFact।")
+                appendLine("अतिरिक्त जानकारी:")
+                append("• संदर्भ तथ्य (${fallbackNote.titleHi}): $fallbackFact।")
             } else {
-                append("${Taxonomy.getSubjectTitleHi(mcq.subjectId)} के अंतर्गत '$cleanTopic' से संबंधित यह तथ्य RPSC/RSSB परीक्षाओं में प्रमुखता से पूछा जाता है।")
+                append("• ${Taxonomy.getSubjectTitleHi(mcq.subjectId)} के अंतर्गत '$cleanTopic' से संबंधित यह तथ्य RPSC/RSSB परीक्षाओं में प्रमुखता से पूछा जाता है।")
             }
         }.trim()
     }

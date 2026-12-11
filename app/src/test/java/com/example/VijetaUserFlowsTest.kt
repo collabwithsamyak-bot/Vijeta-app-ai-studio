@@ -35,6 +35,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.QuizAndResultHost
 import com.example.ui.screens.QuizIntroScreen
 import com.example.ui.screens.TopicSetsScreen
+import com.example.ui.screens.parseStructuredSolution
 import com.example.ui.theme.VijetaTheme
 import com.example.ui.viewmodel.ActiveQuizUiState
 import com.example.ui.viewmodel.QuizIntroUiState
@@ -316,20 +317,44 @@ class VijetaUserFlowsTest {
         composeRule.onNodeWithText("रद्द करें").performClick()
         composeRule.waitForIdle()
 
-        // Open palette and verify Answered, Marked, Visited-Unanswered, and Unvisited legend items
+        // Open palette and verify Grid View / List View tabs + Answered/Marked/Unanswered/Unseen legend
         composeRule.onNodeWithTag("quiz_palette_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("palette_grid_tab").assertIsDisplayed()
+        composeRule.onNodeWithTag("palette_list_tab").assertIsDisplayed()
         composeRule.onNodeWithText("उत्तरित").assertIsDisplayed()
         composeRule.onAllNodesWithText("समीक्षा").onLast().assertIsDisplayed()
         composeRule.onNodeWithText("अनुत्तरित").assertIsDisplayed()
         composeRule.onNodeWithText("अदेखा").assertIsDisplayed()
+        composeRule.onNodeWithText("बंद करें").performClick()
+        composeRule.waitForIdle()
+
+        // Verify Submit Modal shows Time Left, Attempted, Unattempted, Marked
+        composeRule.onNodeWithTag("quiz_submit_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Time Left").assertIsDisplayed()
+        composeRule.onNodeWithText("Attempted").assertIsDisplayed()
+        composeRule.onNodeWithText("Unattempted").assertIsDisplayed()
+        composeRule.onNodeWithText("Marked").assertIsDisplayed()
+        composeRule.onNodeWithText("Yes").assertIsDisplayed()
     }
 
     @Test
     fun instantResultsUi_showsScoreBreakdownWeakTopicsAndExplanationFilters() {
         val sampleMcqs = listOf(
             McqEntity("q1", "सही उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 0, "मेवाड़ के इतिहास का यह तथ्य परीक्षाओं में पूछा जाता है।", "itihas", "मेवाड़"),
-            McqEntity("q2", "गलत उत्तर वाला प्रश्न?", "अ", "ब", "स", "द", 1, "बनास व चम्बल राजस्थान की प्रमुख नदियाँ हैं।", "bhugol", "नदियाँ")
+            McqEntity(
+                id = "q2",
+                questionHi = "गलत उत्तर वाला प्रश्न?",
+                option0Hi = "अ",
+                option1Hi = "ब",
+                option2Hi = "स",
+                option3Hi = "द",
+                correctIndex = 1,
+                explanationHi = "मुख्य बिंदु:\n• बनास व चम्बल राजस्थान की प्रमुख नदियाँ हैं।\nअतिरिक्त जानकारी:\n• चम्बल नदी जानापाव पहाड़ी से निकलती है।",
+                subjectId = "bhugol",
+                topicHi = "नदियाँ"
+            )
         )
         val completed = QuizAttempt(
             id = "att_done",
@@ -375,23 +400,49 @@ class VijetaUserFlowsTest {
         }
         composeRule.waitForIdle()
 
+        // Analysis tab metrics
         composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
         composeRule.onNodeWithText("50%").assertIsDisplayed()
         composeRule.onNodeWithText("01:35").assertIsDisplayed()
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("सुधार के क्षेत्र (कमजोर टॉपिक): नदियाँ (1 गलत)"))
         composeRule.onNodeWithText("सुधार के क्षेत्र (कमजोर टॉपिक): नदियाँ (1 गलत)").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasTestTag("solution_filter_WRONG"))
-        composeRule.onNodeWithTag("solution_filter_WRONG").performClick()
+        // Switch to Solutions tab and filter Saved / Wrong
+        composeRule.onNodeWithTag("result_tab_SOLUTIONS").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("1. गलत उत्तर वाला प्रश्न?"))
-        composeRule.onNodeWithText("1. गलत उत्तर वाला प्रश्न?").assertIsDisplayed()
-        composeRule.onNodeWithText("व्याख्या: बनास व चम्बल राजस्थान की प्रमुख नदियाँ हैं।").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasTestTag("solution_filter_SAVED"))
         composeRule.onNodeWithTag("solution_filter_SAVED").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("1. सही उत्तर वाला प्रश्न?"))
         composeRule.onNodeWithText("1. सही उत्तर वाला प्रश्न?").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("solution_filter_WRONG").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1. गलत उत्तर वाला प्रश्न?").assertIsDisplayed()
+
+        // Open Question-by-Question Explanation Viewer for Wrong Q2
+        composeRule.onNodeWithTag("view_solution_link_2").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("toggle_solution_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Hide Solution").assertIsDisplayed()
+        composeRule.onNodeWithText("SOLUTION").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("मुख्य बिंदु (Key Points)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("बनास व चम्बल राजस्थान की प्रमुख नदियाँ हैं।").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("अतिरिक्त जानकारी (Additional Info)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Reattempt Mode").assertIsDisplayed()
+
+        // Collapse Solution with Hide Solution button
+        composeRule.onNodeWithTag("toggle_solution_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("View Solution").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("SOLUTION").fetchSemanticsNodes().isEmpty())
+
+        // Toggle Reattempt Mode ON and re-answer Q2 correctly
+        composeRule.onNodeWithTag("reattempt_mode_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("solution_option_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("SOLUTION").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -598,5 +649,30 @@ class VijetaUserFlowsTest {
     fun mainNavigation_hasExactlyThreeTabs_andExcludesNotes() {
         assertEquals(3, MainTab.entries.size)
         assertFalse(MainTab.entries.any { it.labelHi.contains("नोट्स") || it.route == "notes" })
+    }
+
+    @Test
+    fun parseStructuredSolution_parsesExplicitSectionsAndPlainProseIntoBullets() {
+        val mcq = McqEntity(
+            id = "m_sol",
+            questionHi = "कोणार्क का सूर्य मंदिर किस शताब्दी में बना?",
+            option0Hi = "13वीं शताब्दी",
+            option1Hi = "11वीं शताब्दी",
+            option2Hi = "10वीं शताब्दी",
+            option3Hi = "12वीं शताब्दी",
+            correctIndex = 0,
+            explanationHi = "यह 13वीं शताब्दी में नरसिंहदेव प्रथम द्वारा बनवाया गया। यह सूर्य देव को समर्पित है। यह यूनेस्को विश्व धरोहर स्थल है।",
+            subjectId = "kala_sanskriti",
+            topicHi = "स्थापत्य कला"
+        )
+        val parsed = parseStructuredSolution(
+            mcq = mcq,
+            rawExplanation = mcq.explanationHi,
+            correctOptionText = "13वीं शताब्दी",
+            isEnglish = false
+        )
+        assertEquals("13वीं शताब्दी", parsed.highlightedAnswer)
+        assertTrue(parsed.keyPoints.isNotEmpty())
+        assertTrue(parsed.additionalInfo.isNotEmpty())
     }
 }

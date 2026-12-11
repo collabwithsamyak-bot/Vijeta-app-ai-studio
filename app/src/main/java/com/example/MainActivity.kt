@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -329,7 +330,8 @@ private fun AuthenticatedVijetaShell(
                 onGoToQuestion = { idx -> vijetaViewModel.goToQuestion(idx) },
                 onSaveAndNext = { vijetaViewModel.saveAndNext() },
                 onSubmitQuiz = { vijetaViewModel.submitActiveQuiz() },
-                onToggleLanguage = { vijetaViewModel.toggleQuizLanguage() },
+                onToggleLanguage = { targetId -> vijetaViewModel.toggleQuizLanguage(targetId) },
+                onEnsureEnglish = { id -> vijetaViewModel.ensureQuestionEnglish(id) },
                 onReportQuestion = { mcq, reason, details ->
                     vijetaViewModel.reportQuestion(mcq, reason, details)
                 },
@@ -475,27 +477,32 @@ private fun AuthenticatedVijetaShell(
                         var dismissOfflineBanner by rememberSaveable { mutableStateOf(false) }
                         if (!dismissOfflineBanner) {
                             Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
                                     .testTag("offline_demo_banner")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "ऑफ़लाइन डेमो मोड: क्लाउड सिंक के लिए google-services.json जोड़ें। सभी स्थानीय अभ्यास सेट और फ्लैशकार्ड्स सक्रिय हैं।",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        text = "ऑफ़लाइन मोड • सभी अभ्यास सेट व कार्ड्स सक्रिय",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    TextButton(onClick = { dismissOfflineBanner = true }) {
-                                        Text("ठीक")
+                                    TextButton(
+                                        onClick = { dismissOfflineBanner = true },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("ठीक", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
