@@ -401,7 +401,7 @@ class VijetaUserFlowsTest {
         composeRule.waitForIdle()
 
         // Analysis tab metrics
-        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("1.33 / 4.00").assertIsDisplayed()
         composeRule.onNodeWithText("50%").assertIsDisplayed()
         composeRule.onNodeWithText("01:35").assertIsDisplayed()
         composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("सुधार के क्षेत्र (कमजोर टॉपिक): नदियाँ (1 गलत)"))

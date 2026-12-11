@@ -97,6 +97,9 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 enum class MainTab(
     val route: String,
@@ -113,6 +116,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        val appCtx = applicationContext
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            com.example.core.AdsManager.initialize(appCtx)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#1C1F24")),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#252930"))
@@ -378,39 +385,42 @@ private fun AuthenticatedVijetaShell(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!isWideScreen) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                    Column {
+                        com.example.ui.components.AdaptiveBannerAd(isAdFree = userProfile?.email?.contains("vip") == false && false)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                         ) {
-                            MainTab.entries.forEach { tab ->
-                                val selected = selectedTab == tab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        if (tab == MainTab.PRACTICE && selectedTab != MainTab.PRACTICE) {
-                                            practiceInitialAiOnly = false
-                                            practiceInitialTopicHi = null
-                                        }
-                                        selectedTab = tab
-                                    },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.labelHi
-                                        )
-                                    },
-                                    label = { Text(tab.labelHi) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                    ),
-                                    modifier = Modifier.testTag("nav_tab_${tab.route}")
-                                )
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                            ) {
+                                MainTab.entries.forEach { tab ->
+                                    val selected = selectedTab == tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = {
+                                            if (tab == MainTab.PRACTICE && selectedTab != MainTab.PRACTICE) {
+                                                practiceInitialAiOnly = false
+                                                practiceInitialTopicHi = null
+                                            }
+                                            selectedTab = tab
+                                        },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = tab.labelHi
+                                            )
+                                        },
+                                        label = { Text(tab.labelHi) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                        ),
+                                        modifier = Modifier.testTag("nav_tab_${tab.route}")
+                                    )
+                                }
                             }
                         }
                     }

@@ -135,11 +135,16 @@ class UserProgressRepository(
         for (mcq in mcqs) {
             val chosen = answers[mcq.id]
             when {
-                chosen == null -> skipped++
+                chosen == null || chosen < 0 -> skipped++
                 chosen == mcq.correctIndex -> correct++
                 else -> incorrect++
             }
         }
+        val positiveMarks = correct * 2.0
+        val negativeDeduction = incorrect * (2.0 / 3.0)
+        val netScore = (positiveMarks - negativeDeduction).coerceAtLeast(0.0)
+        val scaledScore = (netScore * 100.0).toLong()
+
         val consumed = (attempt.durationSeconds - remainingSeconds.toLong()).coerceIn(0L, attempt.durationSeconds)
         val answersLong = answers.mapValues { it.value.toLong() }
         val now = System.currentTimeMillis()
@@ -159,7 +164,7 @@ class UserProgressRepository(
             remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
             durationSeconds = attempt.durationSeconds,
             status = "COMPLETED",
-            score = correct.toLong(),
+            score = scaledScore,
             correctCount = correct.toLong(),
             incorrectCount = incorrect.toLong(),
             skippedCount = skipped.toLong(),

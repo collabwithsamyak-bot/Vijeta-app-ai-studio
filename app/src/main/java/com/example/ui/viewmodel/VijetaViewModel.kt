@@ -63,7 +63,7 @@ data class QuizIntroUiState(
     val mcqs: List<McqEntity>
 ) {
     val totalQuestions: Int get() = mcqs.size
-    val totalMarks: Int get() = mcqs.size
+    val totalMarks: Int get() = mcqs.size * 2
     val totalMinutes: Int get() = mcqs.size.coerceAtLeast(1)
 }
 

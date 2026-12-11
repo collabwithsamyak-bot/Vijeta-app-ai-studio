@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Quiz
@@ -235,7 +236,7 @@ fun QuizIntroScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "प्रत्येक सही उत्तर पर +1.0 अंक। कोई नकारात्मक अंकन (-0.0) नहीं। सबमिट करते ही तुरंत सभी प्रश्नों की विस्तृत व्याख्या देखें।",
+                    text = "RPSC अंक योजना: सही उत्तर: +2 अंक  •  गलत उत्तर: -2/3 अंक (-0.66)  •  अनुत्तरित: 0 अंक\nसबमिट करते ही तुरंत सभी प्रश्नों की विस्तृत व्याख्या देखें।",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -530,11 +531,24 @@ fun QuizAndResultHost(
                             containerColor = if (isMarked) VijetaTertiaryContainer else Color.Transparent,
                             contentColor = if (isMarked) VijetaTertiary else MaterialTheme.colorScheme.onSurface
                         ),
-                        modifier = Modifier.weight(0.95f).height(48.dp)
+                        modifier = Modifier.weight(0.9f).height(48.dp)
                     ) {
                         Icon(Icons.Filled.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(if (isMarked) "Marked" else "Mark", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+
+                    if (selectedOption != null && selectedOption >= 0) {
+                        OutlinedButton(
+                            onClick = { onSelectAnswer(mcq.id, -1) },
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            modifier = Modifier.weight(0.95f).height(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("साफ करें", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
                     }
 
                     Button(

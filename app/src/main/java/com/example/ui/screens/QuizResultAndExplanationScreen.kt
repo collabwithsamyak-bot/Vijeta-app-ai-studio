@@ -529,18 +529,23 @@ private fun AnalysisTabContent(
             }
         }
 
+        val positiveMarks = correct * 2.0
+        val negativeDeduction = incorrect * (2.0 / 3.0)
+        val netScore = (positiveMarks - negativeDeduction).coerceAtLeast(0.0)
+        val maxScore = total * 2.0
+
         // Score Tile Card
         item {
             AnalysisMetricCard(
                 icon = Icons.Filled.EmojiEvents,
                 iconBg = Color(0xFF33264D),
                 iconTint = Color(0xFFC084FC),
-                label = "स्कोर",
-                value = "$correct / $total"
+                label = "कुल प्राप्तांक (Net Score)",
+                value = "%.2f / %.2f".format(netScore, maxScore)
             )
         }
 
-        // Accuracy, Time, Attempted Stacked Card + Bottom Dot Breakdown (Screenshot 10 style)
+        // Accuracy, Time, Attempted Stacked Card + Breakdown (+2 / -2/3 / 0)
         item {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -569,17 +574,17 @@ private fun AnalysisTabContent(
                         icon = Icons.Filled.Quiz,
                         iconBg = Color(0xFF362912),
                         iconTint = VijetaTertiary,
-                        label = "प्रयासित प्रश्न",
-                        value = "$answered / $total"
+                        label = "अंक विवरण (+2 / -2/3)",
+                        value = "+%.2f / -%.2f".format(positiveMarks, negativeDeduction)
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        StatusDotCount(VijetaSuccess, "सही: $correct")
-                        StatusDotCount(VijetaError, "गलत: $incorrect")
-                        StatusDotCount(MaterialTheme.colorScheme.onSurfaceVariant, "छोड़े: $skipped")
+                        StatusDotCount(VijetaSuccess, "सही ($correct): +${"%.2f".format(positiveMarks)}")
+                        StatusDotCount(VijetaError, "गलत ($incorrect): -${"%.2f".format(negativeDeduction)}")
+                        StatusDotCount(MaterialTheme.colorScheme.onSurfaceVariant, "छोड़े ($skipped): 0")
                     }
                 }
             }
