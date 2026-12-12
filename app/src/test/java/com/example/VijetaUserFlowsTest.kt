@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -32,12 +33,14 @@ import com.example.data.remote.QuizAttempt
 import com.example.data.remote.UserProfile
 import com.example.ui.screens.FlashcardDeckContent
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.NotesScreenContent
 import com.example.ui.screens.QuizAndResultHost
 import com.example.ui.screens.QuizIntroScreen
 import com.example.ui.screens.TopicSetsScreen
 import com.example.ui.screens.parseStructuredSolution
 import com.example.ui.theme.VijetaTheme
 import com.example.ui.viewmodel.ActiveQuizUiState
+import com.example.ui.viewmodel.AiTutorUiState
 import com.example.ui.viewmodel.QuizIntroUiState
 import com.example.ui.viewmodel.RevisionProgress
 import com.example.ui.viewmodel.SubjectAnalytics
@@ -402,9 +405,12 @@ class VijetaUserFlowsTest {
 
         // Analysis tab metrics
         composeRule.onNodeWithText("1.33 / 4.00").assertIsDisplayed()
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasAnyDescendant(hasText("50%")))
         composeRule.onNodeWithText("50%").assertIsDisplayed()
         composeRule.onNodeWithText("01:35").assertIsDisplayed()
-        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasText("सुधार के क्षेत्र (कमजोर टॉपिक): नदियाँ (1 गलत)"))
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(
+            hasAnyDescendant(hasText("सुधार के क्षेत्र (कमजोर टॉपिक): नदियाँ (1 गलत)"))
+        )
         composeRule.onNodeWithText("सुधार के क्षेत्र (कमजोर टॉपिक): नदियाँ (1 गलत)").assertIsDisplayed()
 
         // Switch to Solutions tab and filter Saved / Wrong
@@ -549,14 +555,20 @@ class VijetaUserFlowsTest {
         }
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("home_search_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_lazy_column")
+            .performScrollToNode(hasAnyDescendant(hasText("40")))
         composeRule.onNodeWithText("40").assertIsDisplayed()
         composeRule.onNodeWithText("80%").assertIsDisplayed()
         composeRule.onNodeWithText("3/5").assertIsDisplayed()
-        composeRule.onNodeWithTag("resume_last_test_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_search_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_lazy_column")
+            .performScrollToNode(hasTestTag("quick_action_pyq"))
         composeRule.onNodeWithTag("quick_action_pyq").assertIsDisplayed()
         composeRule.onNodeWithTag("quick_action_ai_new").assertIsDisplayed()
         composeRule.onNodeWithTag("quick_action_flashcards").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_lazy_column")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("resume_last_test_button")))
+        composeRule.onNodeWithTag("resume_last_test_button").assertIsDisplayed()
 
         // Raw DB inventory counts must never appear on student Home cards
         assertTrue(composeRule.onAllNodesWithText("नोट्स 100", substring = true).fetchSemanticsNodes().isEmpty())
@@ -646,9 +658,129 @@ class VijetaUserFlowsTest {
     }
 
     @Test
-    fun mainNavigation_hasExactlyThreeTabs_andExcludesNotes() {
-        assertEquals(3, MainTab.entries.size)
-        assertFalse(MainTab.entries.any { it.labelHi.contains("नोट्स") || it.route == "notes" })
+    fun mainNavigation_hasFourTabs_includingNotes() {
+        assertEquals(4, MainTab.entries.size)
+        assertTrue(MainTab.entries.any { it == MainTab.NOTES && it.labelHi == "नोट्स" && it.route == "notes" })
+    }
+
+    @Test
+    fun notesScreenContent_navigatesTopicsToReaderAdjustsFontAndJumpsToPractice() {
+        val sampleNote = NoteEntity(
+            id = "n_mewar_1",
+            titleHi = "महाराणा प्रताप व हल्दीघाटी",
+            contentHi = "18 जून 1576 को हल्दीघाटी का ऐतिहासिक युद्ध लड़ा गया। चेतक उनकी स्वामिभक्त सवारी था।",
+            titleEn = "Maharana Pratap & Haldighati",
+            contentEn = "The battle of Haldighati was fought in June 1576.",
+            subjectId = "itihas",
+            topicHi = "मेवाड़ का इतिहास"
+        )
+        var selectedTopic: String? = null
+        var selectedNote: NoteEntity? = null
+        var fontDeltaApplied = 0f
+        var jumpedToPractice: Pair<String, String?>? = null
+
+        composeRule.setContent {
+            VijetaTheme {
+                NotesScreenContent(
+                    selectedSubjectId = "itihas",
+                    selectedTopicHi = "मेवाड़ का इतिहास",
+                    selectedNote = sampleNote,
+                    searchQuery = "",
+                    searchResults = emptyList(),
+                    topics = listOf(TopicCountRow("मेवाड़ का इतिहास", 1)),
+                    notesInTopic = listOf(sampleNote),
+                    savedNoteIds = emptySet(),
+                    readerFontSizeSp = 17f,
+                    onSelectSubject = {},
+                    onSelectTopic = { selectedTopic = it },
+                    onSelectNote = { selectedNote = it },
+                    onClearNote = { selectedNote = null },
+                    onClearTopic = { selectedTopic = null },
+                    onSearchQueryChange = {},
+                    onAdjustFontSize = { fontDeltaApplied = it },
+                    onToggleBookmark = {},
+                    onPracticeSubjectTopic = { sid, t -> jumpedToPractice = sid to t },
+                    onOpenFlashcards = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("महाराणा प्रताप व हल्दीघाटी").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_font_increase").performClick()
+        assertEquals(1.5f, fontDeltaApplied)
+
+        composeRule.onNodeWithTag("note_reader_lang_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Maharana Pratap & Haldighati").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("note_to_practice_button").performScrollTo().performClick()
+        assertEquals("itihas" to "मेवाड़ का इतिहास", jumpedToPractice)
+    }
+
+    @Test
+    fun solutionDetail_showsRpscMarkingTutorCardAndRewardedUnlockWhenQuotaZero() {
+        val mcq = McqEntity(
+            id = "m_tutor",
+            questionHi = "हल्दीघाटी युद्ध किस वर्ष हुआ?",
+            option0Hi = "1576",
+            option1Hi = "1527",
+            option2Hi = "1544",
+            option3Hi = "1582",
+            correctIndex = 0,
+            explanationHi = "हल्दीघाटी का युद्ध 1576 में लड़ा गया।",
+            subjectId = "itihas",
+            topicHi = "मेवाड़"
+        )
+        val completed = QuizAttempt(
+            id = "att_tutor",
+            subjectId = "itihas",
+            topicHi = "मेवाड़",
+            questionIds = listOf("m_tutor"),
+            answers = mapOf("m_tutor" to 0L),
+            status = "COMPLETED",
+            score = 200L,
+            correctCount = 1L
+        )
+        val state = ActiveQuizUiState(
+            attempt = completed,
+            mcqs = listOf(mcq),
+            currentIndex = 0,
+            answers = mapOf("m_tutor" to 0),
+            markedIds = emptySet(),
+            visitedIds = setOf("m_tutor"),
+            remainingSeconds = 30,
+            completedAttempt = completed
+        )
+
+        composeRule.setContent {
+            VijetaTheme {
+                QuizAndResultHost(
+                    quizState = state,
+                    bookmarks = emptyList(),
+                    onSelectAnswer = { _, _ -> },
+                    onToggleMark = {},
+                    onGoToQuestion = {},
+                    onSaveAndNext = {},
+                    onSubmitQuiz = {},
+                    onToggleBookmark = { _, _, _, _, _ -> },
+                    aiTutorRemainingToday = 0,
+                    aiTutorState = AiTutorUiState.Idle,
+                    onExit = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("result_tab_SOLUTIONS").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("view_solution_link_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("+2  -2/3").assertIsDisplayed()
+        composeRule.onNodeWithTag("solution_read_notes_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_tutor_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("rewarded_unlock_ai_tutor_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -674,5 +806,85 @@ class VijetaUserFlowsTest {
         assertEquals("13वीं शताब्दी", parsed.highlightedAnswer)
         assertTrue(parsed.keyPoints.isNotEmpty())
         assertTrue(parsed.additionalInfo.isNotEmpty())
+    }
+
+    @Test
+    fun analysisTab_showsNegativeMarkingTrapCoachWhenIncorrectExists() {
+        val mcq1 = McqEntity("m1", "Q1?", "A", "B", "C", "D", 0, "Exp1", "itihas", "मेवाड़")
+        val mcq2 = McqEntity("m2", "Q2?", "A", "B", "C", "D", 0, "Exp2", "itihas", "मेवाड़")
+        val mcq3 = McqEntity("m3", "Q3?", "A", "B", "C", "D", 0, "Exp3", "itihas", "मेवाड़")
+        val completed = QuizAttempt(
+            id = "att_trap",
+            subjectId = "itihas",
+            topicHi = "मेवाड़",
+            questionIds = listOf("m1", "m2", "m3"),
+            answers = mapOf("m1" to 0L, "m2" to 1L, "m3" to 2L),
+            status = "COMPLETED",
+            score = 67L,
+            correctCount = 1L,
+            incorrectCount = 2L,
+            skippedCount = 0L
+        )
+        val state = ActiveQuizUiState(
+            attempt = completed,
+            mcqs = listOf(mcq1, mcq2, mcq3),
+            currentIndex = 0,
+            answers = mapOf("m1" to 0, "m2" to 1, "m3" to 2),
+            markedIds = emptySet(),
+            visitedIds = setOf("m1", "m2", "m3"),
+            remainingSeconds = 60,
+            completedAttempt = completed
+        )
+
+        composeRule.setContent {
+            VijetaTheme {
+                QuizAndResultHost(
+                    quizState = state,
+                    bookmarks = emptyList(),
+                    onSelectAnswer = { _, _ -> },
+                    onToggleMark = {},
+                    onGoToQuestion = {},
+                    onSaveAndNext = {},
+                    onSubmitQuiz = {},
+                    onToggleBookmark = { _, _, _, _, _ -> },
+                    onExit = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("results_lazy_column").performScrollToNode(hasTestTag("negative_marking_coach_card"))
+        composeRule.onNodeWithTag("negative_marking_coach_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun homeScreen_showsWeightedFullMockCardAndTriggersCallback() {
+        var triggeredCount = -1
+        composeRule.setContent {
+            VijetaTheme {
+                HomeScreen(
+                    userProfile = null,
+                    isAdmin = false,
+                    subjectInventories = emptyList(),
+                    unfinishedAttempt = null,
+                    completedAttempts = emptyList(),
+                    mistakes = emptyList(),
+                    subjectAnalytics = emptyList(),
+                    topicAnalytics = emptyList(),
+                    onResumeAttempt = {},
+                    onStartMistakeRevision = {},
+                    onSubjectClick = {},
+                    onOpenAttemptResult = {},
+                    onOpenAdmin = {},
+                    onSignOut = {},
+                    targetExamProfile = com.example.core.TargetExamProfile.BALANCED_RAS_RSSB,
+                    onStartFullMock = { triggeredCount = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_lazy_column").performScrollToNode(hasTestTag("start_full_mock_button"))
+        composeRule.onNodeWithTag("full_mock_count_50").performClick()
+        composeRule.onNodeWithTag("start_full_mock_button").performClick()
+        assertEquals(50, triggeredCount)
     }
 }

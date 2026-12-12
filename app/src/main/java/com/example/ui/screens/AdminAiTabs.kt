@@ -56,12 +56,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.Taxonomy
 import com.example.data.remote.AiExamJob
 import com.example.data.remote.AiPatternBlueprint
+import com.example.data.remote.api.GroundingCitationDto
 import com.example.ui.theme.VijetaError
 import com.example.ui.theme.VijetaErrorContainer
 import com.example.ui.theme.VijetaSuccess
@@ -76,12 +78,14 @@ fun AdminAiBrainTab(
     adminViewModel: AdminViewModel,
     aiState: AiPipelineUiState,
     aiExamJobs: List<AiExamJob>,
-    blueprints: List<AiPatternBlueprint>
+    blueprints: List<AiPatternBlueprint>,
+    groundedCitations: List<GroundingCitationDto> = emptyList()
 ) {
     AdminAiBrainContent(
         aiState = aiState,
         aiExamJobs = aiExamJobs,
         blueprints = blueprints,
+        groundedCitations = groundedCitations,
         onClearAiState = { adminViewModel.clearAiState() },
         onRunExamExtraction = { name, year, shift, src, text, keyText, bmp, pdfBytes, pdfName ->
             adminViewModel.runExamPaperExtraction(
@@ -97,6 +101,9 @@ fun AdminAiBrainTab(
             )
         },
         onGenerateMcqs = { sid, count -> adminViewModel.generatePatternMatchedMcqs(sid, count) },
+        onGenerateGroundedCurrentAffairs = { sid, topic, count ->
+            adminViewModel.generateGroundedCurrentAffairs(sid, topic, count)
+        },
         onApproveBlueprint = { bp -> adminViewModel.approveBlueprint(bp) },
         onRetryJob = { job -> adminViewModel.retryAiExamJob(job) }
     )
@@ -108,6 +115,7 @@ fun AdminAiBrainContent(
     aiState: AiPipelineUiState,
     aiExamJobs: List<AiExamJob>,
     blueprints: List<AiPatternBlueprint>,
+    groundedCitations: List<GroundingCitationDto> = emptyList(),
     onClearAiState: () -> Unit,
     onRunExamExtraction: (
         examName: String,
@@ -121,10 +129,12 @@ fun AdminAiBrainContent(
         pdfFilename: String
     ) -> Unit,
     onGenerateMcqs: (subjectId: String, count: Int) -> Unit,
+    onGenerateGroundedCurrentAffairs: (subjectId: String, topicHi: String, count: Int) -> Unit = { _, _, _ -> },
     onApproveBlueprint: (AiPatternBlueprint) -> Unit,
     onRetryJob: (AiExamJob) -> Unit
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
 
     var examName by remember { mutableStateOf("") }
     var examYear by remember { mutableStateOf("2024") }
@@ -138,6 +148,8 @@ fun AdminAiBrainContent(
 
     var genSubjectId by remember { mutableStateOf(Taxonomy.SUBJECTS.first().id) }
     var genCount by remember { mutableIntStateOf(5) }
+    var groundedTopic by remember { mutableStateOf("राजस्थान के नए जिले एवं संभाग अद्यतन") }
+    var groundedCount by remember { mutableIntStateOf(5) }
 
     val activeBlueprint = remember(blueprints) { blueprints.firstOrNull { it.status == "APPROVED" } }
     val candidateBlueprints = remember(blueprints) {
@@ -478,6 +490,74 @@ fun AdminAiBrainContent(
                         Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("${Taxonomy.getSubject(genSubjectId)?.shortTitleHi} के $genCount नए प्रश्न बनाएं")
+                    }
+                }
+            }
+        }
+
+        // Section 2b: Web-Grounded Current Affairs / GK Generator (Google Search Tool)
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "वेब-ग्राउंडेड करंट अफेर्स / GK निर्माण (Google Search)",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "सर्वर Gemini + Google Search से ताज़ा राजस्थान GK प्रश्न और सत्यापित स्रोत लिंक समीक्षा कतार में जोड़ें।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = groundedTopic,
+                        onValueChange = { groundedTopic = it },
+                        label = { Text("प्रकरण / समसामयिक विषय") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_grounded_topic_input")
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("संख्या:", style = MaterialTheme.typography.labelLarge)
+                        listOf(3, 5, 8).forEach { cnt ->
+                            FilterChip(
+                                selected = groundedCount == cnt,
+                                onClick = { groundedCount = cnt },
+                                label = { Text("$cnt") }
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onGenerateGroundedCurrentAffairs(genSubjectId, groundedTopic, groundedCount) },
+                        enabled = aiState !is AiPipelineUiState.Running && groundedTopic.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_grounded_generate_button")
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("वेब खोज से प्रश्न बनाएं ($groundedCount)")
+                    }
+                    if (groundedCitations.isNotEmpty()) {
+                        Text("सत्यापित वेब स्रोत (${groundedCitations.size}):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            groundedCitations.forEach { cite ->
+                                OutlinedButton(
+                                    onClick = { runCatching { uriHandler.openUri(cite.url) } },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(cite.title.ifBlank { cite.url }, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                     }
                 }
             }

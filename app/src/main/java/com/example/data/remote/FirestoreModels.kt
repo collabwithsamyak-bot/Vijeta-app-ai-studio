@@ -72,6 +72,7 @@ data class BookmarkRecord(
     val subjectId: String = "",
     val topicHi: String = "",
     val titlePreview: String = "",
+    val folderName: String = "रिवीजन",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

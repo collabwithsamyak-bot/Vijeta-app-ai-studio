@@ -68,6 +68,9 @@ interface BookmarkDao {
     @Query("UPDATE bookmarks SET syncStatus = 'SYNCED' WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<String>)
 
+    @Query("UPDATE bookmarks SET folderName = :folderName, syncStatus = 'PENDING' WHERE id = :id AND isDeleted = 0")
+    suspend fun updateFolder(id: String, folderName: String)
+
     @Query("DELETE FROM bookmarks WHERE id IN (:ids)")
     suspend fun hardDeleteByIds(ids: List<String>)
 }

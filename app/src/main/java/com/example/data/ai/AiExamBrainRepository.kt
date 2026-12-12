@@ -154,6 +154,19 @@ class AiExamBrainRepository {
         }
     )
 
+    private fun createTextModel(
+        modelName: String,
+        level: ThinkingLevel
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            maxOutputTokens = 1024
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        }
+    )
+
     private val explanationSchema = Schema.obj(
         properties = mapOf(
             "items" to Schema.array(
@@ -198,6 +211,13 @@ class AiExamBrainRepository {
 
     private val primaryTranslateModel by lazy {
         createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, translationSchema)
+    }
+
+    private val primaryTutorModel by lazy {
+        createTextModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+    }
+    private val fallbackTutorModel by lazy {
+        createTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
     }
 
     private fun isTransientFailure(e: Exception): Boolean {

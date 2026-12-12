@@ -111,6 +111,13 @@ class QuizSubmitPayload(BaseModel):
     answers: Dict[str, int]
     mistakes: List[Dict[str, Any]] = []
 
+
+class GroundedGeneratePayload(BaseModel):
+    subjectId: str
+    topicHi: str
+    count: int = 5
+    useWebSearch: bool = True
+
 @app.get("/v1/manifest")
 def get_manifest():
     doc_ref = db.collection("system").document("manifest")
@@ -240,6 +247,155 @@ def admin_enrich(subject_id: Optional[str] = None, admin: Dict[str, Any] = Depen
         enriched_results[s_id] = {"enrichedCount": count, "pack": pack_info}
 
     return {"status": "success", "results": enriched_results}
+
+
+@app.post("/v1/admin/ai/current-affairs-ground")
+def admin_generate_grounded_current_affairs(
+    payload: GroundedGeneratePayload,
+    admin: Dict[str, Any] = Depends(verify_admin),
+):
+    norm_subject = normalize_subject_id(payload.subjectId)
+    if not norm_subject:
+        raise HTTPException(status_code=400, detail=f"Invalid subjectId: {payload.subjectId}")
+
+    topic_hi = payload.topicHi.strip()
+    if not topic_hi:
+        raise HTTPException(status_code=400, detail="topicHi is required")
+
+    ai_client = get_genai_client()
+    if ai_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GEMINI_API_KEY is not configured on backend",
+        )
+
+    db = get_db()
+    master_ref = db.collection("master_content").document(norm_subject).collection("items")
+    existing_docs = [doc.to_dict() or {} for doc in master_ref.limit(300).stream()]
+    existing_stems = set()
+    note_snippets: List[str] = []
+    for item in existing_docs:
+        q_text = item.get("questionHi") or item.get("question_hi") or ""
+        if q_text:
+            existing_stems.add(item.get("stemHash") or stem_sha256(q_text))
+        title = item.get("titleHi") or item.get("title_hi") or ""
+        content = item.get("contentHi") or item.get("content_hi") or ""
+        if title and content and len(note_snippets) < 12:
+            note_snippets.append(f"- {title}: {content[:280]}")
+
+    target_count = max(1, min(payload.count, 10))
+    context_block = "\n".join(note_snippets) if note_snippets else "कोई अतिरिक्त स्थानीय नोट संदर्भ उपलब्ध नहीं।"
+    prompt = (
+        f"आप RPSC RAS और RSSB परीक्षा विशेषज्ञ हैं। विषय '{norm_subject}' व प्रकरण '{topic_hi}' पर "
+        f"{target_count} उच्च-स्तरीय बहुविकल्पीय प्रश्न (MCQ) हिंदी में बनाएं।\n"
+        f"मौजूदा अध्ययन सामग्री संदर्भ:\n{context_block}\n\n"
+        "केवल वैध JSON सरणी (JSON array) लौटाएं। प्रत्येक ऑब्जेक्ट में यह कुंजियाँ हों:\n"
+        '[{"questionHi": "...", "optionsHi": ["...", "...", "...", "..."], '
+        '"correctIndex": 0, "explanationHi": "...", "topicHi": "...", "difficulty": "मध्यम", '
+        '"examSource": "RPSC/RSSB Web-Grounded"}]'
+    )
+
+    tools = None
+    if payload.useWebSearch and genai_types is not None and hasattr(genai_types, "Tool"):
+        tools = [genai_types.Tool(google_search=genai_types.GoogleSearch())]
+
+    config = None
+    if genai_types is not None and hasattr(genai_types, "GenerateContentConfig"):
+        config_kwargs: Dict[str, Any] = {"response_mime_type": "application/json"}
+        if tools:
+            config_kwargs["tools"] = tools
+        config = genai_types.GenerateContentConfig(**config_kwargs)
+
+    resp = ai_client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+        config=config,
+    )
+
+    raw_text = (getattr(resp, "text", None) or "").strip()
+    if raw_text.startswith("```"):
+        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+
+    try:
+        parsed = json.loads(raw_text) if raw_text else []
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Invalid Gemini JSON response: {exc}")
+
+    if isinstance(parsed, dict):
+        parsed = parsed.get("items") or parsed.get("questions") or []
+    if not isinstance(parsed, list):
+        parsed = []
+
+    citations: List[Dict[str, str]] = []
+    seen_urls = set()
+    for cand in getattr(resp, "candidates", None) or []:
+        g_meta = getattr(cand, "grounding_metadata", None)
+        for chunk in getattr(g_meta, "grounding_chunks", None) or []:
+            web = getattr(chunk, "web", None)
+            uri = getattr(web, "uri", None) if web else None
+            title = getattr(web, "title", None) if web else None
+            if uri and uri not in seen_urls:
+                seen_urls.add(uri)
+                citations.append({"title": (title or uri)[:120], "url": uri})
+
+    server_ts = firestore.SERVER_TIMESTAMP if firestore is not None else utc_iso()
+    accepted_items: List[Dict[str, Any]] = []
+    queue_col = db.collection("ai_review_queue")
+
+    for idx, row in enumerate(parsed):
+        if not isinstance(row, dict):
+            continue
+        q_hi = str(row.get("questionHi") or "").strip()
+        opts = [str(o).strip() for o in (row.get("optionsHi") or []) if str(o).strip()]
+        ci = row.get("correctIndex")
+        if not q_hi or len(opts) != 4 or not isinstance(ci, int) or not (0 <= ci <= 3):
+            continue
+        s_hash = stem_sha256(q_hi)
+        if s_hash in existing_stems:
+            continue
+        existing_stems.add(s_hash)
+
+        doc_id = f"wg_{int(time.time())}_{idx}_{s_hash[:8]}"
+        exp_hi = str(row.get("explanationHi") or "").strip()
+        if citations and exp_hi:
+            source_titles = ", ".join(c["title"] for c in citations[:2])
+            exp_hi = f"{exp_hi}\nस्रोत संदर्भ: {source_titles}"
+
+        queue_doc = {
+            "id": doc_id,
+            "itemType": "AI_MCQ",
+            "status": "PENDING",
+            "subjectId": norm_subject,
+            "topicHi": str(row.get("topicHi") or topic_hi)[:190],
+            "uncertain": False,
+            "questionHi": q_hi[:1900],
+            "optionsHi": opts,
+            "correctIndex": ci,
+            "explanationHi": exp_hi[:9500],
+            "examSource": str(row.get("examSource") or "Web-Grounded GK")[:190],
+            "difficulty": str(row.get("difficulty") or "मध्यम")[:35],
+            "stemHash": s_hash,
+            "createdBy": admin.get("uid", ""),
+            "createdAt": server_ts,
+            "updatedAt": server_ts,
+        }
+        queue_col.document(doc_id).set(queue_doc)
+        accepted_items.append(
+            {
+                "id": doc_id,
+                "subjectId": norm_subject,
+                "topicHi": queue_doc["topicHi"],
+                "questionHi": queue_doc["questionHi"],
+                "correctIndex": ci,
+            }
+        )
+
+    return {
+        "status": "success",
+        "generatedCount": len(accepted_items),
+        "items": accepted_items,
+        "citations": citations,
+    }
 
 @app.get("/v1/admin/reports")
 def get_admin_reports(admin: Dict[str, Any] = Depends(verify_admin)):

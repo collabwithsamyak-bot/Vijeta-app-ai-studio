@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.Taxonomy
 import com.example.core.friendlyFirestoreMessage
 import com.example.data.ai.AiExamBrainRepository
 import com.example.data.ai.AiJobStagingStore
@@ -24,6 +25,13 @@ import com.example.data.remote.AiExamJob
 import com.example.data.remote.AiPatternBlueprint
 import com.example.data.remote.AiReviewItem
 import com.example.data.remote.FirestoreRepository
+import com.example.data.remote.api.AdminReportDto
+import com.example.data.remote.api.ApiClient
+import com.example.data.remote.api.ContentEditRequestDto
+import com.example.data.remote.api.GroundedGenerateRequestDto
+import com.example.data.remote.api.GroundingCitationDto
+import com.example.data.remote.api.PackManifestDto
+import com.example.data.remote.api.ResolveReportRequestDto
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -161,6 +169,21 @@ class AdminViewModel(
     private val _adminToast = MutableStateFlow<String?>(null)
     val adminToast: StateFlow<String?> = _adminToast.asStateFlow()
 
+    private val _packManifest = MutableStateFlow<PackManifestDto?>(null)
+    val packManifest: StateFlow<PackManifestDto?> = _packManifest.asStateFlow()
+
+    private val _isRebuildingPack = MutableStateFlow(false)
+    val isRebuildingPack: StateFlow<Boolean> = _isRebuildingPack.asStateFlow()
+
+    private val _groundedCitations = MutableStateFlow<List<GroundingCitationDto>>(emptyList())
+    val groundedCitations: StateFlow<List<GroundingCitationDto>> = _groundedCitations.asStateFlow()
+
+    private val _openReports = MutableStateFlow<List<AdminReportDto>>(emptyList())
+    val openReports: StateFlow<List<AdminReportDto>> = _openReports.asStateFlow()
+
+    private val _isLoadingReports = MutableStateFlow(false)
+    val isLoadingReports: StateFlow<Boolean> = _isLoadingReports.asStateFlow()
+
     private val activeAiJobIds = mutableSetOf<String>()
     private var startupRecoveryExecuted = false
 
@@ -170,6 +193,8 @@ class AdminViewModel(
             if (_isAdminAuthorized.value) {
                 refreshUserCount()
                 refreshRecoverableJobs()
+                refreshCloudManifest()
+                refreshReports()
             }
         }
         viewModelScope.launch {
@@ -438,8 +463,18 @@ class AdminViewModel(
         viewModelScope.launch {
             if (!requireAdminAuthorized()) return@launch
             val idList = ids.toList()
+            val mcqSubjectMap = if (type == ImportType.MCQS) {
+                browserMcqs.value.associate { it.id to it.subjectId }
+            } else emptyMap()
             val deletedLocal = contentRepo.deleteSelectedRecords(type, idList)
             firestoreRepo.deletePublishedContentByIds(idList)
+            if (ApiClient.isConfigured && type == ImportType.MCQS) {
+                idList.forEach { itemId ->
+                    val sid = mcqSubjectMap[itemId] ?: _browserSubjectId.value ?: return@forEach
+                    runCatching { ApiClient.service.adminDeleteContent(sid, itemId) }
+                        .onFailure { Log.w("AdminVM", "Cloud delete skipped for $itemId", it) }
+                }
+            }
             firestoreRepo.logAdminAction(
                 "DELETE_SELECTED_RECORDS",
                 type.name,
@@ -447,6 +482,103 @@ class AdminViewModel(
             )
             _selectedRecordIds.value = emptySet()
             _adminToast.value = "$deletedLocal चयनित रिकॉर्ड सफलतापूर्वक हटाए गए।"
+        }
+    }
+
+    fun refreshCloudManifest() {
+        if (!ApiClient.isConfigured) return
+        viewModelScope.launch {
+            runCatching { ApiClient.service.getManifest() }
+                .onSuccess { _packManifest.value = it }
+                .onFailure { Log.w("AdminVM", "Manifest fetch failed", it) }
+        }
+    }
+
+    fun rebuildSubjectPack(subjectId: String) {
+        viewModelScope.launch {
+            if (!requireAdminAuthorized()) return@launch
+            if (!ApiClient.isConfigured) {
+                _adminToast.value = "Cloud Run बैकएंड URL कॉन्फ़िगर नहीं है (BACKEND_BASE_URL)।"
+                return@launch
+            }
+            _isRebuildingPack.value = true
+            runCatching { ApiClient.service.rebuildPack(subjectId) }
+                .onSuccess { res ->
+                    refreshCloudManifest()
+                    firestoreRepo.logAdminAction(
+                        "REBUILD_R2_PACK",
+                        subjectId,
+                        "Rebuilt pack v${res.pack?.version ?: 0}: ${res.pack?.mcqsCount ?: 0} MCQs"
+                    )
+                    _adminToast.value = "${Taxonomy.getSubjectShortTitleHi(subjectId)} पैक रीबिल्ड पूर्ण (v${res.pack?.version ?: 1})"
+                }
+                .onFailure { err ->
+                    _adminToast.value = "पैक रीबिल्ड विफल: ${err.localizedMessage ?: "नेटवर्क त्रुटि"}"
+                }
+            _isRebuildingPack.value = false
+        }
+    }
+
+    fun updateMcqInline(
+        original: McqEntity,
+        questionHi: String,
+        option0Hi: String,
+        option1Hi: String,
+        option2Hi: String,
+        option3Hi: String,
+        correctIndex: Int,
+        explanationHi: String,
+        topicHi: String
+    ) {
+        val cleanQ = questionHi.trim()
+        val opts = listOf(option0Hi.trim(), option1Hi.trim(), option2Hi.trim(), option3Hi.trim())
+        if (cleanQ.isBlank() || opts.any { it.isBlank() } || correctIndex !in 0..3) {
+            _adminToast.value = "मान्य प्रश्न, सभी 4 विकल्प व सही उत्तर (1–4) आवश्यक हैं।"
+            return
+        }
+        viewModelScope.launch {
+            if (!requireAdminAuthorized()) return@launch
+            val updated = original.copy(
+                questionHi = cleanQ,
+                option0Hi = opts[0],
+                option1Hi = opts[1],
+                option2Hi = opts[2],
+                option3Hi = opts[3],
+                correctIndex = correctIndex,
+                explanationHi = explanationHi.trim(),
+                topicHi = topicHi.trim().ifBlank { original.topicHi },
+                stemHash = Taxonomy.sha256Hex(Taxonomy.normalizeStemForDedup(cleanQ))
+            )
+            contentRepo.updateMcq(updated)
+            firestoreRepo.updatePublishedContentMcq(updated)
+
+            var cloudNote = ""
+            if (ApiClient.isConfigured) {
+                runCatching {
+                    ApiClient.service.adminEditContent(
+                        subjectId = updated.subjectId,
+                        itemId = updated.id,
+                        payload = ContentEditRequestDto(
+                            questionHi = updated.questionHi,
+                            optionsHi = opts,
+                            correctIndex = updated.correctIndex,
+                            explanationHi = updated.explanationHi,
+                            topicHi = updated.topicHi
+                        )
+                    )
+                }.onSuccess {
+                    refreshCloudManifest()
+                    cloudNote = " व R2 पैक अपडेट"
+                }.onFailure { err ->
+                    Log.w("AdminVM", "Cloud MCQ edit fallback", err)
+                }
+            }
+            firestoreRepo.logAdminAction(
+                "INLINE_EDIT_MCQ",
+                "mcqs",
+                "Edited ${updated.id} (${updated.subjectId})$cloudNote"
+            )
+            _adminToast.value = "प्रश्न सफलतापूर्वक अपडेट किया गया$cloudNote।"
         }
     }
 
@@ -822,6 +954,131 @@ class AdminViewModel(
                 .onSuccess { _adminToast.value = "सुझाव अस्वीकृत किया गया।" }
                 .onFailure { _adminToast.value = friendlyFirestoreMessage(it) }
         }
+    }
+
+    fun generateGroundedCurrentAffairs(subjectId: String, topicHi: String, count: Int = 5) {
+        viewModelScope.launch {
+            if (!requireAdminAuthorized()) return@launch
+            val cleanTopic = topicHi.trim()
+            if (cleanTopic.isBlank()) {
+                _aiState.value = AiPipelineUiState.Error("कृपया करंट अफेर्स / वेब खोज का प्रकरण दर्ज करें।")
+                return@launch
+            }
+            if (!ApiClient.isConfigured) {
+                _aiState.value = AiPipelineUiState.Error("वेब-ग्राउंडिंग के लिए Cloud Run BACKEND_BASE_URL कॉन्फ़िगर होना आवश्यक है।")
+                return@launch
+            }
+            _aiState.value = AiPipelineUiState.Running("Google Search वेब ग्राउंडिंग से प्रश्न तैयार हो रहे हैं...")
+            _groundedCitations.value = emptyList()
+            try {
+                val res = ApiClient.service.generateGroundedContent(
+                    GroundedGenerateRequestDto(
+                        subjectId = subjectId,
+                        topicHi = cleanTopic,
+                        count = count.coerceIn(1, 10),
+                        useWebSearch = true
+                    )
+                )
+                _groundedCitations.value = res.citations
+                _aiState.value = AiPipelineUiState.Success(
+                    "${res.generatedCount} वेब-ग्राउंडेड प्रश्न समीक्षा कतार में जोड़े गए (${res.citations.size} स्रोत लिंक)।"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("AdminVM", "Grounded generation failed", e)
+                _aiState.value = AiPipelineUiState.Error(e.localizedMessage ?: "वेब-ग्राउंडेड निर्माण विफल रहा।")
+            }
+        }
+    }
+
+    fun refreshReports() {
+        viewModelScope.launch {
+            if (!requireAdminAuthorized()) return@launch
+            _isLoadingReports.value = true
+            try {
+                if (ApiClient.isConfigured) {
+                    val res = ApiClient.service.getAdminReports(status = "OPEN")
+                    _openReports.value = res.reports
+                } else {
+                    firestoreRepo.fetchOpenQuestionReports(status = "OPEN")
+                        .onSuccess { _openReports.value = it }
+                        .onFailure { _adminToast.value = friendlyFirestoreMessage(it) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AdminVM", "Report fetch failed", e)
+                firestoreRepo.fetchOpenQuestionReports(status = "OPEN")
+                    .onSuccess { _openReports.value = it }
+            } finally {
+                _isLoadingReports.value = false
+            }
+        }
+    }
+
+    fun resolveReport(
+        report: AdminReportDto,
+        editedQuestionHi: String?,
+        editedOptionsHi: List<String>?,
+        editedCorrectIndex: Int?,
+        editedExplanationHi: String?,
+        resolutionNote: String
+    ) {
+        viewModelScope.launch {
+            if (!requireAdminAuthorized()) return@launch
+            val mcqUpdates = buildMap<String, Any?> {
+                if (!editedQuestionHi.isNullOrBlank()) put("questionHi", editedQuestionHi.trim())
+                if (editedOptionsHi != null && editedOptionsHi.size == 4 && editedOptionsHi.all { it.isNotBlank() }) {
+                    put("optionsHi", editedOptionsHi.map { it.trim() })
+                }
+                if (editedCorrectIndex != null && editedCorrectIndex in 0..3) {
+                    put("correctIndex", editedCorrectIndex)
+                }
+                if (!editedExplanationHi.isNullOrBlank()) put("explanationHi", editedExplanationHi.trim())
+            }
+            try {
+                if (ApiClient.isConfigured) {
+                    ApiClient.service.resolveReport(
+                        reportId = report.id,
+                        payload = ResolveReportRequestDto(
+                            mcqUpdates = mcqUpdates,
+                            resolutionNote = resolutionNote.trim()
+                        )
+                    )
+                } else {
+                    if (mcqUpdates.isNotEmpty() && report.mcqId.isNotBlank()) {
+                        val existingMcq = contentRepo.getMcqsByIds(listOf(report.mcqId)).firstOrNull()
+                        if (existingMcq != null) {
+                            val updatedMcq = existingMcq.copy(
+                                questionHi = (mcqUpdates["questionHi"] as? String) ?: existingMcq.questionHi,
+                                option0Hi = (mcqUpdates["optionsHi"] as? List<*>)?.getOrNull(0)?.toString() ?: existingMcq.option0Hi,
+                                option1Hi = (mcqUpdates["optionsHi"] as? List<*>)?.getOrNull(1)?.toString() ?: existingMcq.option1Hi,
+                                option2Hi = (mcqUpdates["optionsHi"] as? List<*>)?.getOrNull(2)?.toString() ?: existingMcq.option2Hi,
+                                option3Hi = (mcqUpdates["optionsHi"] as? List<*>)?.getOrNull(3)?.toString() ?: existingMcq.option3Hi,
+                                correctIndex = (mcqUpdates["correctIndex"] as? Int) ?: existingMcq.correctIndex,
+                                explanationHi = (mcqUpdates["explanationHi"] as? String) ?: existingMcq.explanationHi
+                            )
+                            contentRepo.updateMcq(updatedMcq)
+                            firestoreRepo.updatePublishedContentMcq(updatedMcq)
+                        }
+                    }
+                    firestoreRepo.resolveQuestionReport(report.id, resolutionNote.trim()).getOrThrow()
+                }
+                _openReports.value = _openReports.value.filterNot { it.id == report.id }
+                _adminToast.value = "रिपोर्ट #${report.id.take(8)} सफलतापूर्वक सुलझाई गई।"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AdminVM", "Resolve report failed", e)
+                _adminToast.value = e.localizedMessage ?: "रिपोर्ट निस्तारण विफल रहा।"
+            }
+        }
+    }
+
+    suspend fun loadMcqForReport(mcqId: String): McqEntity? {
+        if (mcqId.isBlank()) return null
+        return contentRepo.getMcqsByIds(listOf(mcqId)).firstOrNull()
     }
 
     private fun unwrapError(tag: String, err: Throwable) {

@@ -55,6 +55,28 @@ interface NoteDao {
     suspend fun searchNotes(query: String, includeCa: Int = 0): List<NoteEntity>
 
     @Query(
+        "SELECT notes.* FROM notes " +
+            "JOIN notes_fts ON notes.rowid = notes_fts.rowid " +
+            "WHERE notes_fts MATCH :ftsQuery AND (:includeCa = 1 OR notes.isCurrentAffairs = 0) " +
+            "LIMIT 60"
+    )
+    suspend fun searchNotesFts(ftsQuery: String, includeCa: Int = 0): List<NoteEntity>
+
+    @Query(
+        "SELECT notes.* FROM notes " +
+            "JOIN notes_fts ON notes.rowid = notes_fts.rowid " +
+            "WHERE notes.subjectId = :subjectId AND (:includeCa = 1 OR notes.isCurrentAffairs = 0) " +
+            "AND notes_fts MATCH :ftsQuery " +
+            "LIMIT :limit"
+    )
+    suspend fun findBySubjectFts(
+        subjectId: String,
+        ftsQuery: String,
+        limit: Int = 8,
+        includeCa: Int = 0
+    ): List<NoteEntity>
+
+    @Query(
         "SELECT * FROM notes WHERE subjectId = :subjectId AND (:includeCa = 1 OR isCurrentAffairs = 0) " +
             "AND (topicHi LIKE '%' || :kw1 || '%' OR titleHi LIKE '%' || :kw1 || '%' OR contentHi LIKE '%' || :kw1 || '%' " +
             "OR (:kw2 != '' AND (titleHi LIKE '%' || :kw2 || '%' OR contentHi LIKE '%' || :kw2 || '%'))) " +
@@ -192,6 +214,17 @@ interface McqDao {
 
     @Query("SELECT * FROM mcqs WHERE (:includeCa = 1 OR isCurrentAffairs = 0) AND (questionHi LIKE '%' || :query || '%' OR topicHi LIKE '%' || :query || '%') LIMIT :limit")
     suspend fun searchMcqs(query: String, limit: Int = 25, includeCa: Int = 0): List<McqEntity>
+
+    @Query(
+        "SELECT mcqs.* FROM mcqs " +
+            "JOIN mcqs_fts ON mcqs.rowid = mcqs_fts.rowid " +
+            "WHERE mcqs_fts MATCH :ftsQuery AND (:includeCa = 1 OR mcqs.isCurrentAffairs = 0) " +
+            "LIMIT :limit"
+    )
+    suspend fun searchMcqsFts(ftsQuery: String, limit: Int = 25, includeCa: Int = 0): List<McqEntity>
+
+    @Query("SELECT * FROM mcqs WHERE (:includeCa = 1 OR isCurrentAffairs = 0) ORDER BY RANDOM() LIMIT :limit")
+    suspend fun getRandomAllSubjects(limit: Int = 100, includeCa: Int = 0): List<McqEntity>
 
     @Query("UPDATE mcqs SET explanationHi = :explanationHi WHERE id = :mcqId")
     suspend fun updateExplanation(mcqId: String, explanationHi: String)

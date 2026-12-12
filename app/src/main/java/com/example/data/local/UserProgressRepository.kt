@@ -264,12 +264,17 @@ class UserProgressRepository(
         subjectId: String,
         topicHi: String,
         titlePreview: String,
-        currentlyBookmarked: Boolean
+        currentlyBookmarked: Boolean,
+        folderName: String = "रिवीजन"
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         val remoteId = "${itemType}_${sanitizeDocId(itemId)}".take(120)
         val key = scopedKey(userId, remoteId)
         val now = System.currentTimeMillis()
         val nextSaved = !currentlyBookmarked
+        val existing = bookmarkDao.getById(key)
+        val resolvedFolder = folderName.trim().take(60).ifBlank {
+            existing?.folderName?.ifBlank { "रिवीजन" } ?: "रिवीजन"
+        }
 
         val entity = BookmarkEntity(
             id = key,
@@ -282,7 +287,8 @@ class UserProgressRepository(
             titlePreview = titlePreview.take(280).ifBlank { itemId },
             createdAtMs = now,
             isDeleted = !nextSaved,
-            syncStatus = SyncStatus.PENDING
+            syncStatus = SyncStatus.PENDING,
+            folderName = resolvedFolder
         )
         bookmarkDao.upsert(entity)
 
@@ -297,6 +303,30 @@ class UserProgressRepository(
             }
         }
         Result.success(nextSaved)
+    }
+
+    suspend fun updateBookmarkFolder(
+        userId: String,
+        itemType: String,
+        itemId: String,
+        folderName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val remoteId = "${itemType}_${sanitizeDocId(itemId)}".take(120)
+        val key = scopedKey(userId, remoteId)
+        val cleanFolder = folderName.trim().take(60).ifBlank { "रिवीजन" }
+        val existing = bookmarkDao.getById(key) ?: return@withContext Result.failure(
+            IllegalStateException("बुकमार्क नहीं मिला।")
+        )
+        val updated = existing.copy(folderName = cleanFolder, syncStatus = SyncStatus.PENDING)
+        bookmarkDao.upsert(updated)
+        if (canSyncToCloud(userId)) {
+            runCatching {
+                firestoreRepo.syncBookmarksBatch(userId, listOf(updated)).onSuccess { synced ->
+                    if (synced.isNotEmpty()) bookmarkDao.markSynced(synced)
+                }
+            }
+        }
+        Result.success(Unit)
     }
 
     suspend fun recordFlashcardReview(

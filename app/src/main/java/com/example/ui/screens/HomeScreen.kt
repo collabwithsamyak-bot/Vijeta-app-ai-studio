@@ -389,6 +389,74 @@ fun HomeScreen(
             }
         }
 
+        // 4b. Weighted Full Mock Test Launcher
+        item {
+            var mockQCount by remember(targetExamProfile.defaultMockQuestions) {
+                mutableStateOf(targetExamProfile.defaultMockQuestions)
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("full_mock_launcher_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "पूर्ण मॉडल टेस्ट (${targetExamProfile.shortBadgeHi})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "सभी 6 विषयों का आधिकारिक भारांकित पैटर्न • +2 / -⅔ अंकन",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(50, 100, 150).forEach { count ->
+                            FilterChip(
+                                selected = mockQCount == count,
+                                onClick = { mockQCount = count },
+                                label = { Text("$count प्रश्न", maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("full_mock_count_$count")
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { onStartFullMock(mockQCount) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("start_full_mock_button")
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("पूर्ण मॉक शुरू करें ($mockQCount प्रश्न)", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
         // 5. Mistake Revision Quick Launch
         item {
             Surface(

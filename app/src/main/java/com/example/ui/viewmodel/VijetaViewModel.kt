@@ -324,6 +324,24 @@ class VijetaViewModel(
         }
     }
 
+    fun startWeightedFullMockQuiz(questionCount: Int = targetExamProfile.value.defaultMockQuestions) {
+        viewModelScope.launch {
+            val profile = targetExamProfile.value
+            val mcqs = contentRepo.generateWeightedMockMcqs(profile, questionCount)
+            if (mcqs.isEmpty()) {
+                _toastMessage.value = "पूर्ण मॉक के लिए प्रश्न अभी उपलब्ध नहीं हैं। कृपया पैक सिंक करें।"
+                return@launch
+            }
+            _quizIntro.value = QuizIntroUiState(
+                subjectId = Taxonomy.SUBJECTS.first().id,
+                topicHi = "${profile.shortBadgeHi} पूर्ण मॉक (${mcqs.size} प्रश्न)",
+                setIndex = 0,
+                mode = "FULL_MOCK",
+                mcqs = mcqs
+            )
+        }
+    }
+
     fun startSearchQuestionPractice(mcq: McqEntity) {
         viewModelScope.launch {
             val siblings = contentRepo.getMcqSet(mcq.subjectId, mcq.topicHi, setIndex = 0, setSize = 25)

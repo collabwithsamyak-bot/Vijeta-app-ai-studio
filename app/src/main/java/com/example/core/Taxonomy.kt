@@ -78,6 +78,8 @@ object Taxonomy {
 
     fun getSubjectTitleHi(id: String): String = getSubject(id)?.titleHi ?: id
 
+    fun getSubjectShortTitleHi(id: String): String = getSubject(id)?.shortTitleHi ?: id
+
     fun resolveHindiText(hi: String?, en: String?, fallback: String = ""): String {
         val cleanHi = hi?.trim().orEmpty()
         if (cleanHi.isNotEmpty()) return cleanHi

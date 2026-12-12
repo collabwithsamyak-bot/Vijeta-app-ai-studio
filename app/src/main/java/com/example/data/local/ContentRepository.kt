@@ -6,6 +6,7 @@ import android.util.JsonReader
 import android.util.Log
 import androidx.room.withTransaction
 import com.example.core.FeatureFlags
+import com.example.core.TargetExamProfile
 import com.example.core.Taxonomy
 import com.example.data.remote.PublishedContent
 import kotlinx.coroutines.Dispatchers
@@ -443,9 +444,28 @@ class ContentRepository(
     suspend fun getNotesByIds(ids: List<String>): List<NoteEntity> =
         withContext(Dispatchers.IO) { if (ids.isEmpty()) emptyList() else noteDao.getNotesByIds(ids) }
 
+    private fun buildFtsPrefixQuery(rawQuery: String): String {
+        val tokens = rawQuery
+            .split(Regex("[\\s\\p{Punct}।,?!:;\"'()\\[\\]{}\\-–—/*]+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+            .take(5)
+        if (tokens.isEmpty()) return ""
+        return tokens.joinToString(" ") { "$it*" }
+    }
+
     suspend fun searchNotes(query: String): List<NoteEntity> =
         withContext(Dispatchers.IO) {
-            if (query.isBlank()) emptyList() else noteDao.searchNotes(query.trim(), includeCaInt)
+            val clean = query.trim()
+            if (clean.isBlank()) return@withContext emptyList()
+            val ftsQuery = buildFtsPrefixQuery(clean)
+            val ftsResults = if (ftsQuery.isNotBlank()) {
+                runCatching { noteDao.searchNotesFts(ftsQuery, includeCaInt) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            if (ftsResults.isNotEmpty()) ftsResults else noteDao.searchNotes(clean, includeCaInt)
         }
 
     suspend fun searchPracticeTopics(query: String): List<TopicSearchRow> =
@@ -457,13 +477,35 @@ class ContentRepository(
     suspend fun searchPracticeMcqs(query: String, limit: Int = 25): List<McqEntity> =
         withContext(Dispatchers.IO) {
             val clean = query.trim()
-            if (clean.length < 2) emptyList() else mcqDao.searchMcqs(clean, limit, includeCaInt)
+            if (clean.length < 2) return@withContext emptyList()
+            val ftsQuery = buildFtsPrefixQuery(clean)
+            val ftsResults = if (ftsQuery.isNotBlank()) {
+                runCatching { mcqDao.searchMcqsFts(ftsQuery, limit, includeCaInt) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            if (ftsResults.isNotEmpty()) ftsResults else mcqDao.searchMcqs(clean, limit, includeCaInt)
         }
 
     suspend fun findGroundingNotesForMcq(mcq: McqEntity, limit: Int = 6): List<NoteEntity> =
         withContext(Dispatchers.IO) {
             val correctAns = mcq.optionsList().getOrNull(mcq.correctIndex).orEmpty()
             val keywords = Taxonomy.extractSearchKeywords(correctAns, mcq.questionHi, mcq.topicHi)
+            val ftsQuery = keywords.take(3).joinToString(" OR ") { "$it*" }
+            val ftsMatched = if (ftsQuery.isNotBlank()) {
+                runCatching {
+                    noteDao.findBySubjectFts(
+                        subjectId = mcq.subjectId,
+                        ftsQuery = ftsQuery,
+                        limit = limit,
+                        includeCa = includeCaInt
+                    )
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            if (ftsMatched.isNotEmpty()) return@withContext ftsMatched
+
             val kw1 = keywords.getOrElse(0) { mcq.topicHi.take(16) }
             val kw2 = keywords.getOrElse(1) { "" }
             val matched = noteDao.findBySubjectAndKeywords(
@@ -482,6 +524,10 @@ class ContentRepository(
                 mcqDao.updateExplanation(mcqId, explanationHi.trim())
             }
         }
+
+    suspend fun updateMcq(mcq: McqEntity) = withContext(Dispatchers.IO) {
+        mcqDao.upsertAll(listOf(mcq))
+    }
 
     suspend fun updateMcqEnglishContent(
         mcqId: String,
@@ -546,6 +592,53 @@ class ContentRepository(
             aiOnly = if (aiOnly) 1 else 0,
             includeCa = includeCaInt
         )
+    }
+
+    suspend fun generateWeightedMockMcqs(
+        profile: TargetExamProfile,
+        totalQuestions: Int = profile.defaultMockQuestions
+    ): List<McqEntity> = withContext(Dispatchers.IO) {
+        val targetTotal = totalQuestions.coerceIn(10, 200)
+        val picked = LinkedHashMap<String, McqEntity>()
+        val weightEntries = profile.subjectWeights.entries.toList()
+
+        // First allocate proportional quotas per subject
+        val quotas = LinkedHashMap<String, Int>()
+        var allocated = 0
+        weightEntries.forEachIndexed { idx, (subjectId, weight) ->
+            val q = if (idx == weightEntries.lastIndex) {
+                (targetTotal - allocated).coerceAtLeast(0)
+            } else {
+                kotlin.math.round(targetTotal * weight).toInt().coerceAtLeast(1)
+            }
+            quotas[subjectId] = q
+            allocated += q
+        }
+
+        for ((subjectId, quota) in quotas) {
+            if (quota <= 0) continue
+            val rows = mcqDao.getRandomMix(
+                subjectId = subjectId,
+                limit = quota,
+                aiOnly = 0,
+                includeCa = includeCaInt
+            )
+            rows.forEach { if (picked.size < targetTotal) picked[it.id] = it }
+        }
+
+        // Fill any remaining deficit if a subject pack had fewer questions than its quota
+        if (picked.size < targetTotal) {
+            val extra = mcqDao.getRandomAllSubjects(
+                limit = targetTotal * 2,
+                includeCa = includeCaInt
+            )
+            for (mcq in extra) {
+                if (picked.size >= targetTotal) break
+                picked.putIfAbsent(mcq.id, mcq)
+            }
+        }
+
+        picked.values.toList().shuffled()
     }
 
     suspend fun getMcqsByIds(ids: List<String>): List<McqEntity> = withContext(Dispatchers.IO) {

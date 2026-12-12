@@ -129,7 +129,8 @@ data class BookmarkEntity(
     val titlePreview: String,
     val createdAtMs: Long = System.currentTimeMillis(),
     val isDeleted: Boolean = false,
-    val syncStatus: String = SyncStatus.PENDING
+    val syncStatus: String = SyncStatus.PENDING,
+    val folderName: String = "रिवीजन"
 ) {
     fun toDomain(): BookmarkRecord = BookmarkRecord(
         id = remoteDocId,
@@ -139,6 +140,7 @@ data class BookmarkEntity(
         subjectId = subjectId,
         topicHi = topicHi,
         titlePreview = titlePreview,
+        folderName = folderName,
         createdAt = Timestamp(Date(createdAtMs))
     )
 }
@@ -248,7 +250,8 @@ fun BookmarkRecord.toEntity(
         titlePreview = titlePreview,
         createdAtMs = createdAt?.toDate()?.time ?: now,
         isDeleted = isDeleted,
-        syncStatus = syncStatus
+        syncStatus = syncStatus,
+        folderName = folderName.ifBlank { "रिवीजन" }
     )
 }
 

@@ -64,7 +64,7 @@ service cloud.firestore {
         isValidSubjectId(data.subjectId) &&
         data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
         (!('setIndex' in data) || (data.setIndex is int && data.setIndex >= 0 && data.setIndex <= 1000)) &&
-        data.mode in ['SET', 'MIX', 'MISTAKES', 'AI_NEW'] &&
+        data.mode in ['SET', 'MIX', 'MISTAKES', 'AI_NEW', 'FULL_MOCK'] &&
         data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 100 &&
         data.questionIds[0] is string &&
         data.answers is map && data.answers.size() <= 100 &&
@@ -103,6 +103,7 @@ service cloud.firestore {
         isValidSubjectId(data.subjectId) &&
         data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
         data.titlePreview is string && data.titlePreview.size() >= 1 && data.titlePreview.size() <= 300 &&
+        (!('folderName' in data) || (data.folderName is string && data.folderName.size() >= 1 && data.folderName.size() <= 60)) &&
         isValidTimestamp(data.createdAt);
     }
 
@@ -323,10 +324,16 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(bookmarkId) &&
           incoming().keys().hasAll(['userId', 'itemType', 'itemId', 'subjectId', 'topicHi', 'titlePreview', 'createdAt']) &&
-          incoming().keys().hasOnly(['userId', 'itemType', 'itemId', 'subjectId', 'topicHi', 'titlePreview', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'itemType', 'itemId', 'subjectId', 'topicHi', 'titlePreview', 'folderName', 'createdAt']) &&
           isValidBookmarkRecord(incoming(), userId);
 
-        allow update: if false;
+        allow update: if isOwner(userId) &&
+          isValidId(bookmarkId) &&
+          isValidBookmarkRecord(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().itemId == existing().itemId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['folderName']);
         allow delete: if isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
       }
 

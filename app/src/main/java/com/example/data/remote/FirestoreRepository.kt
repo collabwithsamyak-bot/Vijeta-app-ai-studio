@@ -680,6 +680,7 @@ class FirestoreRepository(
                                 "subjectId" to (Taxonomy.normalizeSubjectId(b.subjectId) ?: "samanya_gyan"),
                                 "topicHi" to b.topicHi.take(200).ifBlank { "सामान्य" },
                                 "titlePreview" to b.titlePreview.take(280).ifBlank { b.itemId },
+                                "folderName" to b.folderName.take(60).ifBlank { "रिवीजन" },
                                 "createdAt" to Timestamp(Date(b.createdAtMs))
                             )
                         )
@@ -804,6 +805,59 @@ class FirestoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchOpenQuestionReports(status: String = "OPEN"): Result<List<com.example.data.remote.api.AdminReportDto>> {
+        val firestore = db ?: return Result.success(emptyList())
+        return try {
+            requireAdminUid()
+            val snap = firestore.collection("question_reports")
+                .whereEqualTo("status", status)
+                .limit(100)
+                .get()
+                .await()
+            val list = snap.documents.map { doc ->
+                com.example.data.remote.api.AdminReportDto(
+                    id = doc.id,
+                    userId = doc.getString("userId").orEmpty(),
+                    mcqId = doc.getString("mcqId").orEmpty(),
+                    subjectId = doc.getString("subjectId").orEmpty(),
+                    topicHi = doc.getString("topicHi").orEmpty(),
+                    reason = doc.getString("reason").orEmpty(),
+                    details = doc.getString("details").orEmpty(),
+                    status = doc.getString("status").orEmpty().ifBlank { "OPEN" }
+                )
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "question_reports")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveQuestionReport(reportId: String, resolutionNote: String = ""): Result<Unit> {
+        val firestore = db ?: return Result.success(Unit)
+        val path = "question_reports/$reportId"
+        return try {
+            val uid = requireAdminUid()
+            firestore.document(path).update(
+                mapOf(
+                    "status" to "RESOLVED",
+                    "resolutionNote" to resolutionNote.take(500),
+                    "resolvedBy" to uid,
+                    "resolvedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAdminAction("RESOLVE_REPORT", "question_reports", "Resolved $reportId")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -1631,6 +1685,37 @@ class FirestoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePublishedContentMcq(mcq: McqEntity): Result<Unit> {
+        val firestore = db ?: return Result.success(Unit)
+        return try {
+            requireAdminUid()
+            val candidateIds = listOf(mcq.id, mcq.id.removePrefix("pub_")).distinct()
+            val updates = mapOf(
+                "questionHi" to mcq.questionHi.take(1900),
+                "optionsHi" to mcq.optionsList(),
+                "correctIndex" to mcq.correctIndex.toLong().coerceIn(0L, 3L),
+                "explanationHi" to mcq.explanationHi.take(9500),
+                "topicHi" to mcq.topicHi.take(190).ifBlank { "विविध" },
+                "stemHash" to mcq.stemHash,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            for (docId in candidateIds) {
+                val docRef = firestore.collection("published_content").document(docId)
+                val snap = docRef.get().await()
+                if (snap.exists()) {
+                    docRef.update(updates).await()
+                    break
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "published_content/${mcq.id}")
             Result.failure(e)
         }
     }

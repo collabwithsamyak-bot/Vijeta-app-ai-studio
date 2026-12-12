@@ -53,7 +53,7 @@ fun AdminScreen(
     val isAuthorized by adminViewModel.isAdminAuthorized.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
     var launchReplaceModeInBulk by remember { mutableStateOf(false) }
-    val tabs = listOf("सारांश", "बल्क इम्पोर्ट", "डेटा प्रबंधन", "AI मस्तिष्क", "समीक्षा कतार")
+    val tabs = listOf("सारांश", "बल्क इम्पोर्ट", "डेटा प्रबंधन", "AI मस्तिष्क", "समीक्षा कतार", "रिपोर्ट्स")
 
     val totalNotes by adminViewModel.totalNotesCount.collectAsStateWithLifecycle()
     val totalCards by adminViewModel.totalFlashcardsCount.collectAsStateWithLifecycle()
@@ -86,6 +86,11 @@ fun AdminScreen(
     val browserFlashcards by adminViewModel.browserFlashcards.collectAsStateWithLifecycle()
     val browserMcqs by adminViewModel.browserMcqs.collectAsStateWithLifecycle()
     val selectedIds by adminViewModel.selectedRecordIds.collectAsStateWithLifecycle()
+    val packManifest by adminViewModel.packManifest.collectAsStateWithLifecycle()
+    val isRebuildingPack by adminViewModel.isRebuildingPack.collectAsStateWithLifecycle()
+    val groundedCitations by adminViewModel.groundedCitations.collectAsStateWithLifecycle()
+    val openReports by adminViewModel.openReports.collectAsStateWithLifecycle()
+    val isLoadingReports by adminViewModel.isLoadingReports.collectAsStateWithLifecycle()
 
     val pendingReviewCount = reviewQueue.count { it.status == "PENDING" }
     val failedJobsCount = aiExamJobs.count { it.status == "FAILED" }
@@ -137,7 +142,11 @@ fun AdminScreen(
                             edgePadding = 12.dp
                         ) {
                             tabs.forEachIndexed { idx, title ->
-                                val label = if (idx == 4 && pendingReviewCount > 0) "$title ($pendingReviewCount)" else title
+                                val label = when {
+                                    idx == 4 && pendingReviewCount > 0 -> "$title ($pendingReviewCount)"
+                                    idx == 5 && openReports.isNotEmpty() -> "$title (${openReports.size})"
+                                    else -> title
+                                }
                                 Tab(
                                     selected = selectedTab == idx,
                                     onClick = { selectedTab = idx },
@@ -237,6 +246,12 @@ fun AdminScreen(
                     browserFlashcards = browserFlashcards,
                     browserMcqs = browserMcqs,
                     selectedIds = selectedIds,
+                    packManifest = packManifest,
+                    isRebuildingPack = isRebuildingPack,
+                    onRebuildPack = { sid -> adminViewModel.rebuildSubjectPack(sid) },
+                    onEditMcq = { orig, q, o0, o1, o2, o3, ci, exp, topic ->
+                        adminViewModel.updateMcqInline(orig, q, o0, o1, o2, o3, ci, exp, topic)
+                    },
                     onSelectBrowserType = { adminViewModel.setBrowserType(it) },
                     onSelectBrowserSubject = { adminViewModel.setBrowserSubject(it) },
                     onQueryChange = { adminViewModel.setBrowserQuery(it) },
@@ -253,11 +268,17 @@ fun AdminScreen(
                     adminViewModel = adminViewModel,
                     aiState = aiState,
                     aiExamJobs = aiExamJobs,
-                    blueprints = blueprints
+                    blueprints = blueprints,
+                    groundedCitations = groundedCitations
                 )
                 4 -> AdminReviewQueueTab(
                     adminViewModel = adminViewModel,
                     reviewQueue = reviewQueue
+                )
+                5 -> AdminReportsTab(
+                    adminViewModel = adminViewModel,
+                    reports = openReports,
+                    isLoading = isLoadingReports
                 )
             }
         }
@@ -372,5 +393,193 @@ private fun AdminMetricCard(
             Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+@Composable
+internal fun AdminReportsTab(
+    adminViewModel: AdminViewModel,
+    reports: List<com.example.data.remote.api.AdminReportDto>,
+    isLoading: Boolean
+) {
+    var editingReport by remember { mutableStateOf<com.example.data.remote.api.AdminReportDto?>(null) }
+    var editQuestion by remember { mutableStateOf("") }
+    var editOpt0 by remember { mutableStateOf("") }
+    var editOpt1 by remember { mutableStateOf("") }
+    var editOpt2 by remember { mutableStateOf("") }
+    var editOpt3 by remember { mutableStateOf("") }
+    var editCorrectIdx by remember { mutableIntStateOf(0) }
+    var editExplanation by remember { mutableStateOf("") }
+    var resolutionNote by remember { mutableStateOf("सत्यापित व सुधारा गया") }
+
+    androidx.compose.runtime.LaunchedEffect(editingReport?.id) {
+        val rep = editingReport ?: return@LaunchedEffect
+        val mcq = adminViewModel.loadMcqForReport(rep.mcqId)
+        if (mcq != null) {
+            editQuestion = mcq.questionHi
+            editOpt0 = mcq.option0Hi
+            editOpt1 = mcq.option1Hi
+            editOpt2 = mcq.option2Hi
+            editOpt3 = mcq.option3Hi
+            editCorrectIdx = mcq.correctIndex
+            editExplanation = mcq.explanationHi
+        } else {
+            editQuestion = ""
+            editOpt0 = ""
+            editOpt1 = ""
+            editOpt2 = ""
+            editOpt3 = ""
+            editCorrectIdx = 0
+            editExplanation = ""
+        }
+        resolutionNote = "सत्यापित व सुधारा गया"
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("admin_reports_lazy_column"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("उपयोगकर्ता प्रश्न रिपोर्ट्स (${reports.size})", style = MaterialTheme.typography.titleMedium)
+                TextButton(
+                    onClick = { adminViewModel.refreshReports() },
+                    modifier = Modifier.testTag("admin_reports_refresh_button")
+                ) {
+                    Text(if (isLoading) "लोड..." else "ताज़ा करें")
+                }
+            }
+        }
+
+        if (reports.isEmpty()) {
+            item {
+                AdminEmptyBox(
+                    if (isLoading) "रिपोर्ट्स लोड हो रही हैं..." else "कोई लंबित प्रश्न रिपोर्ट नहीं है।"
+                )
+            }
+        } else {
+            items(reports, key = { it.id }) { rep ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth().testTag("admin_report_card_${rep.id}")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "${com.example.core.Taxonomy.getSubjectShortTitleHi(rep.subjectId)} • ${rep.topicHi.ifBlank { rep.mcqId }}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = rep.reason.ifBlank { "त्रुटि रिपोर्ट" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (rep.details.isNotBlank()) {
+                            Text(
+                                text = rep.details,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    adminViewModel.resolveReport(
+                                        report = rep,
+                                        editedQuestionHi = null,
+                                        editedOptionsHi = null,
+                                        editedCorrectIndex = null,
+                                        editedExplanationHi = null,
+                                        resolutionNote = "बिना बदलाव निस्तारित"
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("सीधे बंद करें")
+                            }
+                            androidx.compose.material3.Button(
+                                onClick = { editingReport = rep },
+                                modifier = Modifier.weight(1.2f)
+                            ) {
+                                Text("संपादित कर सुलझाएं")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val activeReport = editingReport
+    if (activeReport != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { editingReport = null },
+            title = { Text("रिपोर्ट संपादित कर निस्तारण") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "MCQ ID: ${activeReport.mcqId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = editQuestion,
+                        onValueChange = { editQuestion = it },
+                        label = { Text("प्रश्न (वैकल्पिक)") },
+                        maxLines = 3
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (0..3).forEach { idx ->
+                            androidx.compose.material3.FilterChip(
+                                selected = editCorrectIdx == idx,
+                                onClick = { editCorrectIdx = idx },
+                                label = { Text("${'A' + idx}") }
+                            )
+                        }
+                    }
+                    androidx.compose.material3.OutlinedTextField(
+                        value = editExplanation,
+                        onValueChange = { editExplanation = it },
+                        label = { Text("सही व्याख्या") },
+                        maxLines = 3
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = resolutionNote,
+                        onValueChange = { resolutionNote = it },
+                        label = { Text("निस्तारण टिप्पणी") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(onClick = {
+                    val opts = listOf(editOpt0, editOpt1, editOpt2, editOpt3)
+                    adminViewModel.resolveReport(
+                        report = activeReport,
+                        editedQuestionHi = editQuestion.takeIf { it.isNotBlank() },
+                        editedOptionsHi = opts.takeIf { it.all { o -> o.isNotBlank() } },
+                        editedCorrectIndex = editCorrectIdx.takeIf { editQuestion.isNotBlank() || editExplanation.isNotBlank() },
+                        editedExplanationHi = editExplanation.takeIf { it.isNotBlank() },
+                        resolutionNote = resolutionNote
+                    )
+                    editingReport = null
+                }) {
+                    Text("सहेजें व सुलझाएं")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingReport = null }) { Text("रद्द करें") }
+            }
+        )
     }
 }
