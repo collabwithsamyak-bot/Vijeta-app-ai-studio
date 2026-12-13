@@ -281,6 +281,11 @@ fun QuizAndResultHost(
     onEnsureEnglish: (mcqId: String) -> Unit = {},
     onReportQuestion: (mcq: McqEntity, reason: String, details: String) -> Unit = { _, _, _ -> },
     onToggleBookmark: (itemType: String, itemId: String, subjectId: String, topicHi: String, preview: String) -> Unit,
+    aiTutorRemainingToday: Int = 3,
+    aiTutorState: com.example.ui.viewmodel.AiTutorUiState = com.example.ui.viewmodel.AiTutorUiState.Idle,
+    onAskAiTutor: (McqEntity, String) -> Unit = { _, _ -> },
+    onUnlockRewardedAiTutor: () -> Unit = {},
+    onOpenRelatedNotes: (String, String) -> Unit = { _, _ -> },
     onExit: () -> Unit
 ) {
     val completed = quizState.completedAttempt
@@ -292,6 +297,11 @@ fun QuizAndResultHost(
             onEnsureEnglish = onEnsureEnglish,
             onReportQuestion = onReportQuestion,
             onToggleBookmark = onToggleBookmark,
+            aiTutorRemainingToday = aiTutorRemainingToday,
+            aiTutorState = aiTutorState,
+            onAskAiTutor = onAskAiTutor,
+            onUnlockRewardedAiTutor = onUnlockRewardedAiTutor,
+            onOpenRelatedNotes = onOpenRelatedNotes,
             onDone = onExit
         )
         return

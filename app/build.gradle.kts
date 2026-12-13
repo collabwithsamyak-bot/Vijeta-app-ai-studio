@@ -45,7 +45,7 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
-  defaultConfig {
+    defaultConfig {
     applicationId = "com.aistudio.vijeta.rjkqzm"
     minSdk = 24
     targetSdk = 36
@@ -53,6 +53,9 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    buildConfigField("String", "BACKEND_BASE_URL", "\"https://api.vijeta-gk.com/\"")
+    buildConfigField("String", "CDN_MANIFEST_URL", "\"https://cdn.vijeta-gk.com/packs/manifest.json\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

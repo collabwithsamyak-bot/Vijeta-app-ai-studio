@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.TargetExamProfile
 import com.example.core.Taxonomy
 import com.example.core.UserPreferences
 import com.example.core.friendlyFirestoreMessage
@@ -11,8 +12,10 @@ import com.example.data.local.ContentRepository
 import com.example.data.local.FlashcardEntity
 import com.example.data.local.McqEntity
 import com.example.data.local.SubjectInventory
+import com.example.data.local.NoteEntity
 import com.example.data.local.TopicSearchRow
 import com.example.data.local.UserProgressRepository
+import kotlinx.coroutines.flow.Flow
 import com.example.data.remote.BookmarkRecord
 import com.example.data.remote.FirestoreRepository
 import com.example.data.remote.FlashcardReview
@@ -23,9 +26,12 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -111,6 +117,13 @@ data class RevisionProgress(
     val totalFlashcardsReviewed: Int get() = flashcardMasteredCount + flashcardAgainCount
 }
 
+sealed class AiTutorUiState {
+    object Idle : AiTutorUiState()
+    object Loading : AiTutorUiState()
+    data class Success(val explanation: String) : AiTutorUiState()
+    data class Error(val message: String) : AiTutorUiState()
+}
+
 class VijetaViewModel(
     private val contentRepo: ContentRepository,
     private val firestoreRepo: FirestoreRepository,
@@ -119,6 +132,30 @@ class VijetaViewModel(
     private val aiRepo: AiExamBrainRepository = AiExamBrainRepository(),
     private val progressRepo: UserProgressRepository = UserProgressRepository(contentRepo.database, firestoreRepo)
 ) : ViewModel() {
+
+    val isDarkTheme: StateFlow<Boolean> = prefs.isDarkTheme.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        true
+    )
+
+    val targetExamProfile: StateFlow<TargetExamProfile> = prefs.targetExamProfile.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        TargetExamProfile.BALANCED_RAS_RSSB
+    )
+
+    val aiTutorRemainingToday: StateFlow<Int> = prefs.aiTutorRemainingToday.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        UserPreferences.DAILY_FREE_AI_TUTOR_QUOTA
+    )
+
+    private val _aiTutorState = MutableStateFlow<AiTutorUiState>(AiTutorUiState.Idle)
+    val aiTutorState: StateFlow<AiTutorUiState> = _aiTutorState.asStateFlow()
+
+    private val _postQuizCompletedQuestions = MutableSharedFlow<Int>()
+    val postQuizCompletedQuestions: SharedFlow<Int> = _postQuizCompletedQuestions.asSharedFlow()
 
     private val _isSeeding = MutableStateFlow(true)
     val isSeeding: StateFlow<Boolean> = _isSeeding.asStateFlow()
@@ -270,11 +307,79 @@ class VijetaViewModel(
     fun clearError() { _errorBanner.value = null }
     fun showToast(msg: String) { _toastMessage.value = msg }
 
+    fun setDarkTheme(isDark: Boolean) {
+        viewModelScope.launch { prefs.setDarkTheme(isDark) }
+    }
+
+    fun setTargetExamProfile(profile: TargetExamProfile) {
+        viewModelScope.launch { prefs.setTargetExamProfile(profile) }
+    }
+
+    fun persistLastInterstitialTimestamp(epochMs: Long) {
+        viewModelScope.launch { prefs.setLastInterstitialEpochMs(epochMs) }
+    }
+
+    fun grantRewardedAiTutorCredits() {
+        viewModelScope.launch {
+            prefs.grantRewardedAiTutorCredits()
+            _toastMessage.value = "3 अतिरिक्त AI व्याख्या क्रेडिट अनलॉक हुए!"
+        }
+    }
+
+    fun askAiDoubtTutor(mcq: McqEntity, studentQuestion: String = "") {
+        viewModelScope.launch {
+            val remaining = aiTutorRemainingToday.value
+            if (remaining <= 0) {
+                _toastMessage.value = "दैनिक AI व्याख्या सीमा समाप्त हो गई है। रिवॉर्डेड विज्ञापन देखकर अतिरिक्त 3 क्रेडिट अनलॉक करें।"
+                _aiTutorState.value = AiTutorUiState.Error("दैनिक कोटा समाप्त")
+                return@launch
+            }
+            _aiTutorState.value = AiTutorUiState.Loading
+            val consumed = prefs.consumeAiTutorCredit()
+            if (!consumed) {
+                _toastMessage.value = "क्रेडिट उपलब्ध नहीं है।"
+                _aiTutorState.value = AiTutorUiState.Error("क्रेडिट उपलब्ध नहीं")
+                return@launch
+            }
+            try {
+                val notes = contentRepo.findGroundingNotesForMcq(mcq, limit = 4)
+                val explanation = aiRepo.explainMcqDoubtForStudent(
+                    mcq = mcq,
+                    groundingNotes = notes,
+                    studentQuestion = studentQuestion,
+                    firebaseReady = firestoreRepo.isFirebaseAvailable
+                )
+                _aiTutorState.value = AiTutorUiState.Success(explanation)
+            } catch (e: Exception) {
+                _aiTutorState.value = AiTutorUiState.Error(e.localizedMessage ?: "व्याख्या प्राप्त करने में त्रुटि")
+            }
+        }
+    }
+
+    fun clearAiTutorState() {
+        _aiTutorState.value = AiTutorUiState.Idle
+    }
+
     // Practice & Flashcards observations (Notes kept server/Admin-only)
     fun observeMcqTopics(subjectId: String, aiOnly: Boolean = false) =
         contentRepo.observeMcqTopics(subjectId, aiOnly = aiOnly)
     fun observeFlashcards(subjectId: String = "", topicHi: String = "") =
         contentRepo.observeFlashcards(subjectId, topicHi)
+
+    fun observeNoteTopics(subjectId: String): Flow<List<com.example.data.local.TopicCountRow>> =
+        contentRepo.observeNoteTopics(subjectId)
+
+    fun observeNotes(subjectId: String, topicHi: String = ""): Flow<List<NoteEntity>> =
+        contentRepo.observeNotes(subjectId, topicHi)
+
+    suspend fun searchNotes(query: String): List<NoteEntity> =
+        contentRepo.searchNotes(query)
+
+    val readerFontSizeSp: Flow<Float> = prefs.readerFontSizeSp
+
+    fun setReaderFontSizeSp(sizeSp: Float) {
+        viewModelScope.launch { prefs.setReaderFontSizeSp(sizeSp) }
+    }
 
     suspend fun searchPracticeTopics(query: String): List<TopicSearchRow> =
         contentRepo.searchPracticeTopics(query)
@@ -715,6 +820,7 @@ class VijetaViewModel(
                 _activeQuiz.update { cur ->
                     cur?.copy(isSubmitting = false, completedAttempt = completed)
                 }
+                _postQuizCompletedQuestions.emit(completed.correctCount.toInt() + completed.incorrectCount.toInt())
                 val latestMcqs = _activeQuiz.value?.mcqs ?: state.mcqs
                 if (latestMcqs.any { Taxonomy.needsExplanationEnrichment(it.explanationHi) }) {
                     triggerExplanationEnrichment(latestMcqs)

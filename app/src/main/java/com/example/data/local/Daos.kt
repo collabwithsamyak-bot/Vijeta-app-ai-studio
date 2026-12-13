@@ -297,3 +297,25 @@ interface ImportBatchDao {
     @Query("DELETE FROM import_batches WHERE jobId = :jobId")
     suspend fun deleteForJob(jobId: String)
 }
+
+@Dao
+interface DownloadedPackDao {
+    @Query("SELECT * FROM downloaded_packs ORDER BY downloadedAtMs DESC")
+    fun observeAll(): Flow<List<DownloadedPackEntity>>
+
+    @Query("SELECT * FROM downloaded_packs")
+    suspend fun getAll(): List<DownloadedPackEntity>
+
+    @Query("SELECT * FROM downloaded_packs WHERE subjectId = :subjectId LIMIT 1")
+    suspend fun getBySubject(subjectId: String): DownloadedPackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(pack: DownloadedPackEntity)
+
+    @Query("DELETE FROM downloaded_packs WHERE subjectId = :subjectId")
+    suspend fun deleteBySubject(subjectId: String)
+
+    @Query("DELETE FROM downloaded_packs")
+    suspend fun clearAll()
+}
+

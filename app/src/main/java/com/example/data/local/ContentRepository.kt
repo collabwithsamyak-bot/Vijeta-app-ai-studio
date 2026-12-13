@@ -87,6 +87,15 @@ class ContentRepository(
                 val mcqsCount = mcqDao.getTotalCount(includeCa = 1)
                 if (notesCount > 0 && cardsCount > 0 && mcqsCount > 0) return@withContext
 
+                val hasBundledSeeds = runCatching {
+                    context.assets.list("")?.contains("notes_seed.json") == true
+                }.getOrDefault(false)
+
+                if (!hasBundledSeeds) {
+                    Log.i("ContentRepo", "Thin APK: bundled seeds omitted; content packs downloaded via Cloudflare R2.")
+                    return@withContext
+                }
+
                 Log.i("ContentRepo", "Seeding bundled Rajasthan GK datasets into Room...")
                 if (notesCount == 0) seedNotesFromAssets()
                 if (cardsCount == 0) seedFlashcardsFromAssets()

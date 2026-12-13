@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.core.TargetExamProfile
 import com.example.core.Taxonomy
 import com.example.data.local.McqEntity
 import com.example.data.local.SubjectInventory
@@ -110,7 +111,12 @@ fun HomeScreen(
     onPracticeMcqFromSearch: (McqEntity) -> Unit = {},
     onOpenAttemptResult: (QuizAttempt) -> Unit,
     onOpenAdmin: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    isDarkTheme: Boolean = true,
+    onToggleTheme: (Boolean) -> Unit = {},
+    targetExamProfile: TargetExamProfile = TargetExamProfile.BALANCED_RAS_RSSB,
+    onSelectTargetExam: (TargetExamProfile) -> Unit = {},
+    onStartFullMock: (Int) -> Unit = {}
 ) {
     var selectedMistakeFilter by remember { mutableStateOf(MistakeFilter.ALL) }
     var showProfileDialog by remember { mutableStateOf(false) }

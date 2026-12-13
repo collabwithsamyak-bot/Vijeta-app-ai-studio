@@ -210,12 +210,17 @@ class VijetaUserFlowsTest {
         assertFalse(FeatureFlags.ENABLE_CURRENT_AFFAIRS)
         assertFalse(FeatureFlags.ENABLE_POST_QUIZ_INTERSTITIAL)
 
+        val bundledAssets = context.assets.list("").orEmpty().toSet()
+        assertFalse(bundledAssets.contains("notes_seed.json"))
+        assertFalse(bundledAssets.contains("flashcards_seed.json"))
+        assertFalse(bundledAssets.contains("mcqs_seed.json"))
+
         repo.ensureSeeded()
         val inventories = repo.observeSubjectInventories().first()
         assertEquals(6, inventories.size)
-        assertTrue(inventories.sumOf { it.notesCount } > 900)
-        assertTrue(inventories.sumOf { it.flashcardsCount } > 1000)
-        assertTrue(inventories.sumOf { it.mcqsCount } > 6000)
+        assertEquals(0, inventories.sumOf { it.notesCount })
+        assertEquals(0, inventories.sumOf { it.flashcardsCount })
+        assertEquals(0, inventories.sumOf { it.mcqsCount })
     }
 
     @Test

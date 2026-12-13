@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Timer
@@ -61,6 +64,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -92,9 +97,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.AdsManager
+import com.example.core.ScorecardShareHelper
 import com.example.core.Taxonomy
+import com.example.core.findActivity
 import com.example.data.local.McqEntity
 import com.example.data.remote.BookmarkRecord
 import com.example.ui.theme.VijetaError
@@ -103,6 +112,7 @@ import com.example.ui.theme.VijetaSuccess
 import com.example.ui.theme.VijetaSuccessContainer
 import com.example.ui.theme.VijetaTertiary
 import com.example.ui.viewmodel.ActiveQuizUiState
+import com.example.ui.viewmodel.AiTutorUiState
 import com.example.ui.viewmodel.SolutionFilter
 
 private enum class ResultHubTab(val labelHi: String) {
@@ -252,6 +262,11 @@ fun QuizResultAndExplanationHost(
     onEnsureEnglish: (mcqId: String) -> Unit,
     onReportQuestion: (mcq: McqEntity, reason: String, details: String) -> Unit,
     onToggleBookmark: (itemType: String, itemId: String, subjectId: String, topicHi: String, preview: String) -> Unit,
+    aiTutorRemainingToday: Int = 3,
+    aiTutorState: AiTutorUiState = AiTutorUiState.Idle,
+    onAskAiTutor: (McqEntity, String) -> Unit = { _, _ -> },
+    onUnlockRewardedAiTutor: () -> Unit = {},
+    onOpenRelatedNotes: (String, String) -> Unit = { _, _ -> },
     onDone: () -> Unit
 ) {
     var activeTab by remember { mutableStateOf(ResultHubTab.ANALYSIS) }
@@ -303,6 +318,11 @@ fun QuizResultAndExplanationHost(
             },
             onReportQuestion = onReportQuestion,
             onToggleBookmark = onToggleBookmark,
+            aiTutorRemainingToday = aiTutorRemainingToday,
+            aiTutorState = aiTutorState,
+            onAskAiTutor = onAskAiTutor,
+            onUnlockRewardedAiTutor = onUnlockRewardedAiTutor,
+            onOpenRelatedNotes = onOpenRelatedNotes,
             onOpenDrawer = { showDrawerDialog = true },
             onBack = { viewingQuestionIndex = null }
         )
@@ -438,6 +458,8 @@ fun QuizResultAndExplanationHost(
                     timeText = "%02d:%02d".format(minsConsumed, secsConsumed),
                     weakTopics = weakTopics,
                     isEnriching = quizState.isEnrichingExplanations,
+                    subjectTitle = Taxonomy.getSubjectTitleHi(attempt.subjectId),
+                    topicHi = attempt.topicHi,
                     onOpenSolutions = {
                         activeTab = ResultHubTab.SOLUTIONS
                         viewingQuestionIndex = 0
@@ -494,6 +516,8 @@ private fun AnalysisTabContent(
     timeText: String,
     weakTopics: List<String>,
     isEnriching: Boolean,
+    subjectTitle: String = "राजस्थान GK",
+    topicHi: String = "",
     onOpenSolutions: () -> Unit,
     onDone: () -> Unit
 ) {
@@ -605,6 +629,65 @@ private fun AnalysisTabContent(
                         modifier = Modifier.padding(12.dp)
                     )
                 }
+            }
+        }
+
+        if (incorrect > 0) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, VijetaTertiary.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().testTag("negative_marking_coach_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.ReportProblem, contentDescription = null, tint = VijetaTertiary, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "RPSC नेगेटिव मार्किंग कोच सलाह",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = VijetaTertiary
+                            )
+                        }
+                        Text(
+                            text = "आपने $incorrect गलत उत्तर दिए जिससे -${"%.2f".format(negativeDeduction)} अंक कम हुए। यदि आप अनिश्चित प्रश्नों को छोड़ देते, तो आपका प्राप्तांक ${"%.2f".format(positiveMarks)} होता। RPSC RAS व RSSB में 50-50 संभावना वाले प्रश्नों को ही हल करने का प्रयास करें।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            val context = LocalContext.current
+            OutlinedButton(
+                onClick = {
+                    ScorecardShareHelper.generateAndShareScorecard(
+                        context = context,
+                        subjectTitle = subjectTitle,
+                        topicHi = topicHi,
+                        netScore = netScore,
+                        maxScore = maxScore,
+                        correct = correct,
+                        incorrect = incorrect,
+                        skipped = skipped,
+                        accuracyPct = accPct
+                    )
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("share_scorecard_button")
+            ) {
+                Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("स्कोरकार्ड साझा करें (Share Image)", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
 
@@ -938,6 +1021,11 @@ internal fun SolutionDetailScreen(
     onToggleLanguage: () -> Unit,
     onReportQuestion: (mcq: McqEntity, reason: String, details: String) -> Unit,
     onToggleBookmark: (itemType: String, itemId: String, subjectId: String, topicHi: String, preview: String) -> Unit,
+    aiTutorRemainingToday: Int = 3,
+    aiTutorState: AiTutorUiState = AiTutorUiState.Idle,
+    onAskAiTutor: (McqEntity, String) -> Unit = { _, _ -> },
+    onUnlockRewardedAiTutor: () -> Unit = {},
+    onOpenRelatedNotes: (String, String) -> Unit = { _, _ -> },
     onOpenDrawer: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -1275,7 +1363,7 @@ internal fun SolutionDetailScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "+1.0  -0.0",
+                        text = "+2  -2/3",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1553,6 +1641,160 @@ internal fun SolutionDetailScreen(
                     }
 
                     SolutionBulletList(bullets = parsedSolution.additionalInfo)
+                }
+            }
+
+            // Read Related Notes CTA
+            OutlinedButton(
+                onClick = { onOpenRelatedNotes(mcq.subjectId, mcq.topicHi) },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .testTag("solution_read_notes_button")
+            ) {
+                Icon(Icons.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("इस टॉपिक के नोट्स पढ़ें", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+
+            // AI Doubt Tutor Card (3 free/day + voluntary Rewarded Ad unlock)
+            val tutorContext = LocalContext.current
+            var doubtInput by remember(mcq.id) { mutableStateOf("") }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_tutor_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "AI संदेह समाधान (Doubt Tutor)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (aiTutorRemainingToday > 0) MaterialTheme.colorScheme.primaryContainer else VijetaErrorContainer
+                        ) {
+                            Text(
+                                text = "शेष: $aiTutorRemainingToday/दिन",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (aiTutorRemainingToday > 0) MaterialTheme.colorScheme.primary else VijetaError,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    if (aiTutorRemainingToday > 0) {
+                        OutlinedTextField(
+                            value = doubtInput,
+                            onValueChange = { doubtInput = it },
+                            placeholder = { Text("अपना प्रश्न या संदेह लिखें (वैकल्पिक)...", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { onAskAiTutor(mcq, doubtInput) },
+                            enabled = aiTutorState !is AiTutorUiState.Loading,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("ask_ai_tutor_button")
+                        ) {
+                            if (aiTutorState is AiTutorUiState.Loading) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                Spacer(Modifier.width(8.dp))
+                                Text("AI विश्लेषण कर रहा है...")
+                            } else {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("सरल हिंदी व्याख्या पूछें", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "आज के 3 निःशुल्क AI व्याख्या क्रेडिट समाप्त हो गए हैं।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val act = tutorContext.findActivity()
+                                if (act != null) {
+                                    AdsManager.showRewarded(
+                                        activity = act,
+                                        onRewardEarned = onUnlockRewardedAiTutor,
+                                        onAdDismissed = {}
+                                    )
+                                } else {
+                                    onUnlockRewardedAiTutor()
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, VijetaTertiary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("rewarded_unlock_ai_tutor_button")
+                        ) {
+                            Icon(Icons.Filled.PlayCircleOutline, contentDescription = null, tint = VijetaTertiary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "1 छोटा विज्ञापन देखें और 3 और AI व्याख्या अनलॉक करें",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = VijetaTertiary,
+                                maxLines = 2
+                            )
+                        }
+                    }
+
+                    when (aiTutorState) {
+                        is AiTutorUiState.Success -> {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = aiTutorState.explanation,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    lineHeight = 22.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                        is AiTutorUiState.Error -> {
+                            Text(
+                                text = aiTutorState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VijetaError
+                            )
+                        }
+                        else -> Unit
+                    }
                 }
             }
         }

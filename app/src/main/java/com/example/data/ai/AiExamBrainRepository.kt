@@ -773,4 +773,55 @@ class AiExamBrainRepository {
             null
         }
     }
+
+    suspend fun explainMcqDoubtForStudent(
+        mcq: McqEntity,
+        groundingNotes: List<NoteEntity>,
+        studentQuestion: String = "",
+        firebaseReady: Boolean = false
+    ): String {
+        val ans = mcq.optionsList().getOrElse(mcq.correctIndex) { "" }
+        if (firebaseReady) {
+            val notesContext = groundingNotes.take(4).joinToString("\n") {
+                "- [${it.subjectId} | ${it.topicHi}] ${it.titleHi}: ${it.contentHi.take(280)}"
+            }
+            val prompt = """
+                You are a friendly expert RPSC / RSSB Rajasthan GK Tutor in Hindi Devanagari.
+                Question: ${mcq.questionHi}
+                Verified Correct Option (${mcq.correctIndex + 1}): $ans
+                All Options: ${mcq.optionsList().joinToString(" | ")}
+                Student's Specific Doubt/Question: ${studentQuestion.ifBlank { "मुझे इस प्रश्न और सही उत्तर की सरल व्याख्या समझाइए।" }}
+
+                Reference Approved Facts:
+                $notesContext
+
+                Task: Provide a crisp, structured Hindi Devanagari explanation addressing the student's doubt directly.
+                Structure:
+                मुख्य बिंदु:
+                • [स्पष्ट कारण कि यह उत्तर क्यों सही है]
+                • [प्रमाणित संदर्भ या ऐतिहासिक/भौगोलिक विवरण]
+                परीक्षा टिप (Exam Tip):
+                • [RPSC/RSSB में इस विषय से जुड़े याद रखने योग्य मुख्य बिंदु]
+            """.trimIndent()
+
+            try {
+                val response = withTimeout(PRIMARY_TIMEOUT_MS) {
+                    val buf = StringBuilder()
+                    primaryTutorModel.generateContentStream(prompt).collect { chunk ->
+                        buf.append(chunk.text.orEmpty())
+                    }
+                    buf.toString().trim()
+                }
+                if (response.isNotBlank() && response.length >= 20) {
+                    return response
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Ai tutor query failed; falling back to note-grounded explanation", e)
+            }
+        }
+        return buildNoteGroundedExplanation(mcq, groundingNotes)
+    }
 }
+

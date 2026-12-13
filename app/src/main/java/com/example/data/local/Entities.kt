@@ -139,3 +139,35 @@ data class ImportBatchEntity(
     val attempts: Int = 0,
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "downloaded_packs")
+data class DownloadedPackEntity(
+    @PrimaryKey val subjectId: String,
+    val packVersion: Long,
+    val sha256: String,
+    val mcqsCount: Int,
+    val notesCount: Int,
+    val flashcardsCount: Int,
+    val downloadedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "notes_fts")
+@Fts4(contentEntity = NoteEntity::class)
+data class NoteFtsEntity(
+    val titleHi: String,
+    val contentHi: String,
+    val topicHi: String,
+    val titleEn: String = "",
+    val contentEn: String = ""
+)
+
+@Entity(tableName = "mcqs_fts")
+@Fts4(contentEntity = McqEntity::class)
+data class McqFtsEntity(
+    val questionHi: String,
+    val explanationHi: String,
+    val topicHi: String,
+    val questionEn: String = "",
+    val explanationEn: String = ""
+)
+
