@@ -38,7 +38,9 @@ data class QuizAttempt(
     val durationSeconds: Long = 1500L,
     val status: String = "IN_PROGRESS", // IN_PROGRESS | COMPLETED
     val score: Double = 0.0,
+    val netScore: Double = 0.0,
     val positiveMarks: Double = 0.0,
+    val negativeMarks: Double = 2.0 / 3.0,
     val negativeDeduction: Double = 0.0,
     val maxScore: Double = 0.0,
     val markingScheme: String = "RPSC_2_NEG_2_3",

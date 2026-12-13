@@ -14,6 +14,10 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "vijeta_ui_prefs")
 
+enum class ThemeMode {
+    SYSTEM, DARK, LIGHT
+}
+
 class UserPreferences(private val context: Context) {
     private val readerFontSizeKey = floatPreferencesKey("reader_font_size_sp")
     private val lastSyncSecondsKey = longPreferencesKey("published_last_synced_sec")
@@ -74,6 +78,8 @@ class UserPreferences(private val context: Context) {
     suspend fun setThemeMode(mode: String) {
         context.dataStore.edit { prefs -> prefs[themeModeKey] = mode }
     }
+
+    suspend fun setThemeMode(mode: ThemeMode) = setThemeMode(mode.name)
 
     suspend fun setLanguageMode(lang: String) {
         context.dataStore.edit { prefs -> prefs[languageModeKey] = lang }
