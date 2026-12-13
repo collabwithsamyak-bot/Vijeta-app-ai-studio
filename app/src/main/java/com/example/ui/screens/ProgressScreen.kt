@@ -93,7 +93,7 @@ fun ProgressScreen(
                 }
             }
         } else {
-            items(completedAttempts.take(20), key = { it.attemptId }) { attempt ->
+            items(completedAttempts.take(20), key = { it.id }) { attempt ->
                 val subjectTitle = Taxonomy.getSubjectTitleHi(attempt.subjectId)
                 Card(
                     modifier = Modifier.fillMaxWidth(),

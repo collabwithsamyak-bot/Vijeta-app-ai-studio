@@ -70,7 +70,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.ThemeMode
 import com.example.core.UserPreferences
+import com.example.core.ThemeMode
 import com.example.core.UserPreferences
 import com.example.core.configureAppCheck
 import com.example.core.ensureFirebaseInitialized
@@ -131,11 +133,11 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val prefs = remember { UserPreferences(applicationContext) }
-            val themeMode by prefs.themeMode.collectAsState(initial = "SYSTEM")
+            val themeMode by prefs.themeMode.collectAsState(initial = ThemeMode.SYSTEM)
             val isDark = when (themeMode) {
-                "DARK" -> true
-                "LIGHT" -> false
-                else -> isSystemInDarkTheme()
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             VijetaTheme(darkTheme = isDark) {
                 VijetaRoot()
