@@ -486,17 +486,19 @@ class VijetaViewModel(
             return
         }
         _packSyncState.value = PackSyncUiState.Syncing
-        syncRepo.syncAllUpdatedPacks(targetSubjects).onSuccess { summary ->
-            if (summary.updatedSubjects.isEmpty() && summary.failedSubjects.isNotEmpty()) {
-                _packSyncState.value = PackSyncUiState.Error(summary.message.ifBlank { "पैक सिंक विफल रहा।" })
+        firestoreRepo.syncPublishedContentDelta(sinceUpdatedAt = null).onSuccess { items ->
+            if (items.isNotEmpty()) {
+                val stats = contentRepo.syncApprovedPublishedContent(items)
+                val msg = "${stats.mcqsUpserted} प्रश्न, ${stats.notesUpserted} नोट्स, ${stats.flashcardsUpserted} कार्ड्स सिंक हुए।"
+                _packSyncState.value = PackSyncUiState.Synced(msg)
+                if (showToastOnResult) _toastMessage.value = msg
             } else {
-                _packSyncState.value = PackSyncUiState.Synced(summary.message.ifBlank { "सामग्री अद्यतन है" })
-            }
-            if (showToastOnResult && summary.message.isNotBlank()) {
-                _toastMessage.value = summary.message
+                val msg = "सामग्री अद्यतन है"
+                _packSyncState.value = PackSyncUiState.Synced(msg)
+                if (showToastOnResult) _toastMessage.value = msg
             }
         }.onFailure { err ->
-            val msg = err.localizedMessage ?: "सामग्री पैक डाउनलोड नहीं हो सके।"
+            val msg = err.localizedMessage ?: "सामग्री सिंक नहीं हो सकी।"
             _packSyncState.value = PackSyncUiState.Error(msg)
             if (showToastOnResult) _toastMessage.value = msg
         }
