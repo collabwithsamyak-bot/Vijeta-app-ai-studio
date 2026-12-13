@@ -39,8 +39,8 @@ import com.example.ui.screens.QuizIntroScreen
 import com.example.ui.screens.TopicSetsScreen
 import com.example.ui.screens.parseStructuredSolution
 import com.example.ui.theme.VijetaTheme
+import com.example.core.ThemeMode
 import com.example.ui.viewmodel.ActiveQuizUiState
-import com.example.ui.viewmodel.AiTutorUiState
 import com.example.ui.viewmodel.QuizIntroUiState
 import com.example.ui.viewmodel.RevisionProgress
 import com.example.ui.viewmodel.SubjectAnalytics
@@ -208,7 +208,7 @@ class VijetaUserFlowsTest {
     @Test
     fun bundledAssets_seedCleanlyAndRespectFeatureFlags() = runTest {
         assertFalse(FeatureFlags.ENABLE_CURRENT_AFFAIRS)
-        assertFalse(FeatureFlags.ENABLE_POST_QUIZ_INTERSTITIAL)
+        assertTrue(FeatureFlags.ENABLE_POST_QUIZ_INTERSTITIAL)
 
         val bundledAssets = context.assets.list("").orEmpty().toSet()
         assertFalse(bundledAssets.contains("notes_seed.json"))
@@ -245,7 +245,6 @@ class VijetaUserFlowsTest {
                 TopicSetsScreen(
                     subjectId = "itihas",
                     topic = topic,
-                    aiOnly = false,
                     completedAttempts = completed,
                     onBack = {},
                     onStartSet = { launchedSet = it }
@@ -317,6 +316,11 @@ class VijetaUserFlowsTest {
         composeRule.onNodeWithTag("quiz_option_1").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals("q1" to 1, selectedOptRecorded)
+
+        // Option E ("प्रयास नहीं किया (Not Attempted)") selects index 4
+        composeRule.onNodeWithTag("quiz_option_4").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("q1" to 4, selectedOptRecorded)
 
         // Report Question modal opens
         composeRule.onNodeWithTag("quiz_report_button").performScrollTo().performClick()
@@ -510,6 +514,8 @@ class VijetaUserFlowsTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("कार्ड 1").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("1 / 1").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("flashcard_daily_target").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Spaced Repetition सक्रिय", substring = true).fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -567,10 +573,12 @@ class VijetaUserFlowsTest {
         composeRule.onNodeWithText("80%").assertIsDisplayed()
         composeRule.onNodeWithText("3/5").assertIsDisplayed()
         composeRule.onNodeWithTag("home_lazy_column")
-            .performScrollToNode(hasTestTag("quick_action_pyq"))
-        composeRule.onNodeWithTag("quick_action_pyq").assertIsDisplayed()
-        composeRule.onNodeWithTag("quick_action_ai_new").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("quick_action_daily"))
+        composeRule.onNodeWithTag("quick_action_daily").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_action_notes").assertIsDisplayed()
         composeRule.onNodeWithTag("quick_action_flashcards").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("AI नए टेस्ट").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("PYQ प्रश्न").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("home_lazy_column")
             .performScrollToNode(hasAnyDescendant(hasTestTag("resume_last_test_button")))
         composeRule.onNodeWithTag("resume_last_test_button").assertIsDisplayed()
@@ -724,9 +732,9 @@ class VijetaUserFlowsTest {
     }
 
     @Test
-    fun solutionDetail_showsRpscMarkingTutorCardAndRewardedUnlockWhenQuotaZero() {
+    fun solutionDetail_showsMarkingAndNoEnglishLabel_withZeroStudentAi() {
         val mcq = McqEntity(
-            id = "m_tutor",
+            id = "m_no_en",
             questionHi = "हल्दीघाटी युद्ध किस वर्ष हुआ?",
             option0Hi = "1576",
             option1Hi = "1527",
@@ -738,24 +746,26 @@ class VijetaUserFlowsTest {
             topicHi = "मेवाड़"
         )
         val completed = QuizAttempt(
-            id = "att_tutor",
+            id = "att_no_en",
             subjectId = "itihas",
             topicHi = "मेवाड़",
-            questionIds = listOf("m_tutor"),
-            answers = mapOf("m_tutor" to 0L),
+            questionIds = listOf("m_no_en"),
+            answers = mapOf("m_no_en" to 0L),
             status = "COMPLETED",
             score = 200L,
             correctCount = 1L
         )
+        var englishMode = false
         val state = ActiveQuizUiState(
             attempt = completed,
             mcqs = listOf(mcq),
             currentIndex = 0,
-            answers = mapOf("m_tutor" to 0),
+            answers = mapOf("m_no_en" to 0),
             markedIds = emptySet(),
-            visitedIds = setOf("m_tutor"),
+            visitedIds = setOf("m_no_en"),
             remainingSeconds = 30,
-            completedAttempt = completed
+            completedAttempt = completed,
+            isEnglishMode = true
         )
 
         composeRule.setContent {
@@ -768,9 +778,8 @@ class VijetaUserFlowsTest {
                     onGoToQuestion = {},
                     onSaveAndNext = {},
                     onSubmitQuiz = {},
+                    onToggleLanguage = { englishMode = !englishMode },
                     onToggleBookmark = { _, _, _, _, _ -> },
-                    aiTutorRemainingToday = 0,
-                    aiTutorState = AiTutorUiState.Idle,
                     onExit = {}
                 )
             }
@@ -783,9 +792,12 @@ class VijetaUserFlowsTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("+2  -2/3").assertIsDisplayed()
+        composeRule.onNodeWithTag("solution_no_english_label").assertIsDisplayed()
+        composeRule.onNodeWithText("अंग्रेज़ी उपलब्ध नहीं").assertIsDisplayed()
         composeRule.onNodeWithTag("solution_read_notes_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_tutor_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("rewarded_unlock_ai_tutor_button").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodes(hasTestTag("ai_tutor_card")).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodes(hasTestTag("rewarded_unlock_ai_tutor_button")).fetchSemanticsNodes().isEmpty())
+        assertEquals(3, ThemeMode.entries.size)
     }
 
     @Test

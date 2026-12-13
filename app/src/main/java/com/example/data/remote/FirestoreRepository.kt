@@ -97,7 +97,7 @@ class FirestoreRepository(
         return auth ?: throw IllegalStateException("Firebase कॉन्फ़िगरेशन (google-services.json) आवश्यक है।")
     }
 
-    suspend fun ensureUserProfile(): Result<Unit> {
+    suspend fun ensureUserProfile(activeSessionId: String? = null): Result<Unit> {
         val firestore = db ?: return Result.success(Unit)
         val user = auth?.currentUser
             ?: return Result.failure(IllegalStateException("उपयोगकर्ता साइन-इन नहीं है।"))
@@ -107,7 +107,7 @@ class FirestoreRepository(
             val docRef = firestore.collection("users").document(uid)
             val snap = docRef.get().await()
             if (!snap.exists()) {
-                val payload = mapOf(
+                val payload = mutableMapOf<String, Any>(
                     "userId" to uid,
                     "displayName" to (user.displayName?.takeIf { it.isNotBlank() } ?: "विजेता अभ्यर्थी"),
                     "email" to user.email.orEmpty(),
@@ -117,15 +117,21 @@ class FirestoreRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (!activeSessionId.isNullOrBlank()) {
+                    payload["activeSessionId"] = activeSessionId.take(128)
+                }
                 docRef.set(payload).await()
             } else {
-                val updates = mapOf(
+                val updates = mutableMapOf<String, Any>(
                     "displayName" to (user.displayName?.takeIf { it.isNotBlank() }
                         ?: snap.getString("displayName") ?: "विजेता अभ्यर्थी"),
                     "email" to (user.email ?: snap.getString("email").orEmpty()),
                     "photoUrl" to (user.photoUrl?.toString() ?: snap.getString("photoUrl").orEmpty()),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (!activeSessionId.isNullOrBlank()) {
+                    updates["activeSessionId"] = activeSessionId.take(128)
+                }
                 docRef.update(updates).await()
             }
             Result.success(Unit)
@@ -133,6 +139,64 @@ class FirestoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserSettingsOnCloud(
+        targetExams: List<String>? = null,
+        dailyGoal: Int? = null,
+        positiveMarks: Double? = null,
+        negativeMarks: Double? = null,
+        activeSessionId: String? = null
+    ): Result<Unit> {
+        val firestore = db ?: return Result.success(Unit)
+        val uid = auth?.currentUser?.uid ?: return Result.success(Unit)
+        val path = "users/$uid"
+        return try {
+            val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+            if (targetExams != null) updates["targetExams"] = targetExams.take(12)
+            if (dailyGoal != null) updates["dailyGoal"] = dailyGoal.coerceIn(10, 200).toLong()
+            if (positiveMarks != null) updates["positiveMarks"] = positiveMarks.coerceIn(0.5, 10.0)
+            if (negativeMarks != null) updates["negativeMarks"] = negativeMarks.coerceIn(0.0, 10.0)
+            if (!activeSessionId.isNullOrBlank()) updates["activeSessionId"] = activeSessionId.take(128)
+            firestore.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserAccountAndCloudData(): Result<Unit> {
+        val firestore = db
+        val firebaseAuth = auth
+        val user = firebaseAuth?.currentUser
+        if (firestore == null || user == null) {
+            return Result.success(Unit)
+        }
+        val uid = user.uid
+        return try {
+            val userDocRef = firestore.collection("users").document(uid)
+            val subcollections = listOf("quiz_attempts", "mistakes", "bookmarks", "flashcard_reviews")
+            val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
+            for (sub in subcollections) {
+                val snap = userDocRef.collection(sub).limit(400).get().await()
+                for (doc in snap.documents) {
+                    val ref = doc.reference
+                    deleteOps.add { batch -> batch.delete(ref) }
+                }
+            }
+            deleteOps.add { batch -> batch.delete(userDocRef) }
+            commitBatchOpsWithRetry(firestore, deleteOps)
+            user.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/$uid")
             Result.failure(e)
         }
     }
@@ -391,6 +455,10 @@ class FirestoreRepository(
                                 "remainingSeconds" to attempt.remainingSeconds.coerceAtLeast(0L),
                                 "status" to "COMPLETED",
                                 "score" to attempt.score,
+                                "netScore" to attempt.netScore,
+                                "maxScore" to attempt.maxScore,
+                                "positiveMarks" to attempt.positiveMarks,
+                                "negativeMarks" to attempt.negativeMarks,
                                 "correctCount" to attempt.correctCount,
                                 "incorrectCount" to attempt.incorrectCount,
                                 "skippedCount" to attempt.skippedCount,
@@ -418,6 +486,10 @@ class FirestoreRepository(
                                 "durationSeconds" to attempt.durationSeconds.coerceAtLeast(1L),
                                 "status" to "COMPLETED",
                                 "score" to attempt.score,
+                                "netScore" to attempt.netScore,
+                                "maxScore" to attempt.maxScore,
+                                "positiveMarks" to attempt.positiveMarks,
+                                "negativeMarks" to attempt.negativeMarks,
                                 "correctCount" to attempt.correctCount,
                                 "incorrectCount" to attempt.incorrectCount,
                                 "skippedCount" to attempt.skippedCount,
@@ -490,7 +562,7 @@ class FirestoreRepository(
                                 "subjectId" to (Taxonomy.normalizeSubjectId(mistake.subjectId) ?: "samanya_gyan"),
                                 "topicHi" to mistake.topicHi.take(200).ifBlank { "सामान्य" },
                                 "wrongCount" to mistake.wrongCount.coerceAtLeast(1L),
-                                "lastSelectedIndex" to mistake.lastSelectedIndex.coerceIn(-1L, 3L),
+                                "lastSelectedIndex" to mistake.lastSelectedIndex.coerceIn(-1L, 4L),
                                 "status" to "WRONG",
                                 "createdAt" to FieldValue.serverTimestamp(),
                                 "updatedAt" to FieldValue.serverTimestamp()
@@ -550,6 +622,10 @@ class FirestoreRepository(
                         "remainingSeconds" to attempt.remainingSeconds.coerceAtLeast(0L),
                         "status" to attempt.status,
                         "score" to attempt.score,
+                        "netScore" to attempt.netScore,
+                        "maxScore" to attempt.maxScore,
+                        "positiveMarks" to attempt.positiveMarks,
+                        "negativeMarks" to attempt.negativeMarks,
                         "correctCount" to attempt.correctCount,
                         "incorrectCount" to attempt.incorrectCount,
                         "skippedCount" to attempt.skippedCount,
@@ -575,6 +651,10 @@ class FirestoreRepository(
                         "durationSeconds" to attempt.durationSeconds.coerceAtLeast(1L),
                         "status" to attempt.status,
                         "score" to attempt.score,
+                        "netScore" to attempt.netScore,
+                        "maxScore" to attempt.maxScore,
+                        "positiveMarks" to attempt.positiveMarks,
+                        "negativeMarks" to attempt.negativeMarks,
                         "correctCount" to attempt.correctCount,
                         "incorrectCount" to attempt.incorrectCount,
                         "skippedCount" to attempt.skippedCount,
@@ -620,7 +700,7 @@ class FirestoreRepository(
                             docRef,
                             mapOf(
                                 "wrongCount" to m.wrongCount.coerceAtLeast(1L),
-                                "lastSelectedIndex" to m.lastSelectedIndex.coerceIn(-1L, 3L),
+                                "lastSelectedIndex" to m.lastSelectedIndex.coerceIn(-1L, 4L),
                                 "status" to m.status,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -636,7 +716,7 @@ class FirestoreRepository(
                                 "subjectId" to (Taxonomy.normalizeSubjectId(m.subjectId) ?: "samanya_gyan"),
                                 "topicHi" to m.topicHi.take(200).ifBlank { "सामान्य" },
                                 "wrongCount" to m.wrongCount.coerceAtLeast(1L),
-                                "lastSelectedIndex" to m.lastSelectedIndex.coerceIn(-1L, 3L),
+                                "lastSelectedIndex" to m.lastSelectedIndex.coerceIn(-1L, 4L),
                                 "status" to m.status,
                                 "createdAt" to Timestamp(Date(m.createdAtMs)),
                                 "updatedAt" to FieldValue.serverTimestamp()
@@ -776,7 +856,7 @@ class FirestoreRepository(
             ?: return Result.failure(IllegalStateException("Google Sign-In आवश्यक है।"))
         val path = "users/$uid/quiz_attempts/$attemptId"
         return try {
-            require(questionIds.isNotEmpty() && questionIds.size <= 100) { "प्रश्नों की संख्या मान्य नहीं है।" }
+            require(questionIds.isNotEmpty() && questionIds.size <= 200) { "प्रश्नों की संख्या मान्य नहीं है।" }
             val normSubject = Taxonomy.normalizeSubjectId(subjectId) ?: "samanya_gyan"
             val payload = mapOf(
                 "userId" to uid,
@@ -875,20 +955,26 @@ class FirestoreRepository(
         for (mcq in mcqs) {
             val chosen = answers[mcq.id]
             when {
-                chosen == null -> skipped++
+                chosen == null || chosen < 0 || chosen == 4 -> skipped++
                 chosen == mcq.correctIndex -> correct++
-                else -> incorrect++
+                chosen in 0..3 -> incorrect++
+                else -> skipped++
             }
         }
         val consumed = (attempt.durationSeconds - remainingSeconds.toLong()).coerceIn(0L, attempt.durationSeconds)
         val answersLong = answers.mapValues { it.value.toLong() }
+        val netScore = (correct * attempt.positiveMarks) - (incorrect * attempt.negativeMarks)
+        val maxScore = attempt.maxScore.takeIf { it > 0.0 } ?: (mcqs.size * attempt.positiveMarks)
+        val scaledScore = (netScore.coerceAtLeast(0.0) * 100.0).toLong()
 
         val updatedAttempt = attempt.copy(
             answers = answersLong,
             markedIds = markedIds,
             remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
             status = "COMPLETED",
-            score = correct.toLong(),
+            score = scaledScore,
+            netScore = netScore,
+            maxScore = maxScore,
             correctCount = correct.toLong(),
             incorrectCount = incorrect.toLong(),
             skippedCount = skipped.toLong(),
@@ -915,7 +1001,11 @@ class FirestoreRepository(
             remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
             durationSeconds = attempt.durationSeconds,
             status = "COMPLETED",
-            score = correct.toLong(),
+            score = scaledScore,
+            netScore = netScore,
+            maxScore = maxScore,
+            positiveMarks = attempt.positiveMarks,
+            negativeMarks = attempt.negativeMarks,
             correctCount = correct.toLong(),
             incorrectCount = incorrect.toLong(),
             skippedCount = skipped.toLong(),
@@ -926,6 +1016,7 @@ class FirestoreRepository(
         )
         val mistakeEntities = mcqs.mapNotNull { mcq ->
             val chosen = answers[mcq.id] ?: return@mapNotNull null
+            if (chosen !in 0..3) return@mapNotNull null
             val remoteId = sanitizeDocId(mcq.id)
             MistakeRecordEntity(
                 id = "${uid}__${remoteId}",

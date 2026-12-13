@@ -40,6 +40,10 @@ data class QuizAttemptEntity(
     val durationSeconds: Long = 1500L,
     val status: String = "IN_PROGRESS",
     val score: Long = 0L,
+    val netScore: Double = 0.0,
+    val maxScore: Double = 0.0,
+    val positiveMarks: Double = 2.0,
+    val negativeMarks: Double = 2.0 / 3.0,
     val correctCount: Long = 0L,
     val incorrectCount: Long = 0L,
     val skippedCount: Long = 0L,
@@ -49,29 +53,38 @@ data class QuizAttemptEntity(
     val completedAtMs: Long? = null,
     val syncStatus: String = SyncStatus.PENDING
 ) {
-    fun toDomain(): QuizAttempt = QuizAttempt(
-        id = id,
-        userId = userId,
-        subjectId = subjectId,
-        topicHi = topicHi,
-        setIndex = setIndex,
-        mode = mode,
-        questionIds = decodeStringList(questionIdsJson),
-        answers = decodeAnswersMap(answersJson),
-        markedIds = decodeStringList(markedIdsJson),
-        currentIndex = currentIndex,
-        remainingSeconds = remainingSeconds,
-        durationSeconds = durationSeconds,
-        status = status,
-        score = score,
-        correctCount = correctCount,
-        incorrectCount = incorrectCount,
-        skippedCount = skippedCount,
-        timeConsumedSeconds = timeConsumedSeconds,
-        createdAt = Timestamp(Date(createdAtMs)),
-        updatedAt = Timestamp(Date(updatedAtMs)),
-        completedAt = completedAtMs?.let { Timestamp(Date(it)) }
-    )
+    fun toDomain(): QuizAttempt {
+        val qIds = decodeStringList(questionIdsJson)
+        val resolvedMax = if (maxScore > 0.0) maxScore else qIds.size * positiveMarks
+        val resolvedNet = if (netScore != 0.0 || score == 0L) netScore else score / 100.0
+        return QuizAttempt(
+            id = id,
+            userId = userId,
+            subjectId = subjectId,
+            topicHi = topicHi,
+            setIndex = setIndex,
+            mode = mode,
+            questionIds = qIds,
+            answers = decodeAnswersMap(answersJson),
+            markedIds = decodeStringList(markedIdsJson),
+            currentIndex = currentIndex,
+            remainingSeconds = remainingSeconds,
+            durationSeconds = durationSeconds,
+            status = status,
+            score = score,
+            netScore = resolvedNet,
+            maxScore = resolvedMax,
+            positiveMarks = positiveMarks,
+            negativeMarks = negativeMarks,
+            correctCount = correctCount,
+            incorrectCount = incorrectCount,
+            skippedCount = skippedCount,
+            timeConsumedSeconds = timeConsumedSeconds,
+            createdAt = Timestamp(Date(createdAtMs)),
+            updatedAt = Timestamp(Date(updatedAtMs)),
+            completedAt = completedAtMs?.let { Timestamp(Date(it)) }
+        )
+    }
 }
 
 @Entity(
@@ -200,6 +213,10 @@ fun QuizAttempt.toEntity(userIdOverride: String = userId, syncStatus: String = S
         durationSeconds = durationSeconds,
         status = status,
         score = score,
+        netScore = if (netScore != 0.0 || score == 0L) netScore else score / 100.0,
+        maxScore = if (maxScore > 0.0) maxScore else questionIds.size * positiveMarks,
+        positiveMarks = positiveMarks,
+        negativeMarks = negativeMarks,
         correctCount = correctCount,
         incorrectCount = incorrectCount,
         skippedCount = skippedCount,

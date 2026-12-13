@@ -1,13 +1,17 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.TargetExamProfile
 import com.example.core.Taxonomy
+import com.example.core.ThemeMode
 import com.example.core.UserPreferences
 import com.example.core.friendlyFirestoreMessage
-import com.example.data.ai.AiExamBrainRepository
+import com.example.data.local.ContentPackSyncRepository
 import com.example.data.local.ContentRepository
 import com.example.data.local.FlashcardEntity
 import com.example.data.local.McqEntity
@@ -66,10 +70,18 @@ data class QuizIntroUiState(
     val topicHi: String,
     val setIndex: Int,
     val mode: String,
-    val mcqs: List<McqEntity>
+    val mcqs: List<McqEntity>,
+    val positiveMarksPerQ: Double = 2.0,
+    val negativeMarksPerQ: Double = 2.0 / 3.0
 ) {
     val totalQuestions: Int get() = mcqs.size
-    val totalMarks: Int get() = mcqs.size * 2
+    val totalMarks: Int get() = kotlin.math.round(mcqs.size * positiveMarksPerQ).toInt()
+    val totalMarksDisplay: String
+        get() {
+            val raw = mcqs.size * positiveMarksPerQ
+            val rounded = kotlin.math.round(raw)
+            return if (kotlin.math.abs(raw - rounded) < 0.01) "${rounded.toInt()}" else "%.1f".format(raw)
+        }
     val totalMinutes: Int get() = mcqs.size.coerceAtLeast(1)
 }
 
@@ -84,8 +96,6 @@ data class ActiveQuizUiState(
     val isSubmitting: Boolean = false,
     val completedAttempt: QuizAttempt? = null,
     val isEnglishMode: Boolean = false,
-    val isTranslatingQuestion: Boolean = false,
-    val isEnrichingExplanations: Boolean = false,
     val questionElapsedSeconds: Map<String, Int> = emptyMap()
 )
 
@@ -117,11 +127,11 @@ data class RevisionProgress(
     val totalFlashcardsReviewed: Int get() = flashcardMasteredCount + flashcardAgainCount
 }
 
-sealed class AiTutorUiState {
-    object Idle : AiTutorUiState()
-    object Loading : AiTutorUiState()
-    data class Success(val explanation: String) : AiTutorUiState()
-    data class Error(val message: String) : AiTutorUiState()
+sealed class PackSyncUiState {
+    object Idle : PackSyncUiState()
+    object Syncing : PackSyncUiState()
+    data class Synced(val message: String) : PackSyncUiState()
+    data class Error(val message: String) : PackSyncUiState()
 }
 
 class VijetaViewModel(
@@ -129,14 +139,15 @@ class VijetaViewModel(
     private val firestoreRepo: FirestoreRepository,
     private val prefs: UserPreferences,
     val currentUserId: String,
-    private val aiRepo: AiExamBrainRepository = AiExamBrainRepository(),
-    private val progressRepo: UserProgressRepository = UserProgressRepository(contentRepo.database, firestoreRepo)
+    private val progressRepo: UserProgressRepository = UserProgressRepository(contentRepo.database, firestoreRepo),
+    private val packSyncRepo: ContentPackSyncRepository? = null,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
-    val isDarkTheme: StateFlow<Boolean> = prefs.isDarkTheme.stateIn(
+    val themeMode: StateFlow<ThemeMode> = prefs.themeMode.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        true
+        ThemeMode.SYSTEM
     )
 
     val targetExamProfile: StateFlow<TargetExamProfile> = prefs.targetExamProfile.stateIn(
@@ -145,14 +156,64 @@ class VijetaViewModel(
         TargetExamProfile.BALANCED_RAS_RSSB
     )
 
-    val aiTutorRemainingToday: StateFlow<Int> = prefs.aiTutorRemainingToday.stateIn(
+    val selectedExams: StateFlow<List<String>> = prefs.selectedExams.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        UserPreferences.DAILY_FREE_AI_TUTOR_QUOTA
+        listOf("ras", "cet")
     )
 
-    private val _aiTutorState = MutableStateFlow<AiTutorUiState>(AiTutorUiState.Idle)
-    val aiTutorState: StateFlow<AiTutorUiState> = _aiTutorState.asStateFlow()
+    val dailyQuestionGoal: StateFlow<Int> = prefs.dailyQuestionGoal.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        25
+    )
+
+    val positiveMarks: StateFlow<Double> = prefs.positiveMarksPerQuestion.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        2.0
+    )
+
+    val negativeMarks: StateFlow<Double> = prefs.negativeMarksPerQuestion.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        2.0 / 3.0
+    )
+
+    val onboardingCompleted: StateFlow<Boolean> = prefs.onboardingCompleted.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        false
+    )
+
+    val remindersEnabled: StateFlow<Boolean> = prefs.remindersEnabled.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        false
+    )
+
+    val completedQuizzesCount: StateFlow<Int> = prefs.completedQuizzesCount.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        0
+    )
+
+    val quizzesSinceInterstitial: StateFlow<Int> = prefs.quizzesSinceInterstitial.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        0
+    )
+
+    val lastInterstitialEpochMs: StateFlow<Long> = prefs.lastInterstitialEpochMs.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        0L
+    )
+
+    private val _packSyncState = MutableStateFlow<PackSyncUiState>(PackSyncUiState.Idle)
+    val packSyncState: StateFlow<PackSyncUiState> = _packSyncState.asStateFlow()
+
+    private val _deviceSessionId = MutableStateFlow("")
 
     private val _postQuizCompletedQuestions = MutableSharedFlow<Int>()
     val postQuizCompletedQuestions: SharedFlow<Int> = _postQuizCompletedQuestions.asSharedFlow()
@@ -190,6 +251,20 @@ class VijetaViewModel(
         list.filter { it.status == "COMPLETED" }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val todaySolvedCount: StateFlow<Int> = completedAttempts.map { list ->
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val dayStartMs = cal.timeInMillis
+        list.filter { attempt ->
+            val ts = attempt.completedAt?.toDate()?.time ?: attempt.updatedAt?.toDate()?.time ?: 0L
+            ts >= dayStartMs
+        }.sumOf { (it.correctCount + it.incorrectCount).toInt() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     val userProfile: StateFlow<UserProfile?> = combine(
         firestoreRepo.observeUserProfile(currentUserId).catch { err ->
             unwrapFirestoreFlowError("userProfile", err)
@@ -208,6 +283,17 @@ class VijetaViewModel(
             totalCorrect = maxOf(base.totalCorrect, localCorrect)
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val sessionConflictDetected: StateFlow<Boolean> = combine(
+        userProfile,
+        _deviceSessionId
+    ) { profile, localId ->
+        currentUserId != "offline_demo_user" &&
+            localId.isNotBlank() &&
+            profile != null &&
+            profile.activeSessionId.isNotBlank() &&
+            profile.activeSessionId != localId
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val mistakes: StateFlow<List<MistakeRecord>> = progressRepo.observeMistakes(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -262,16 +348,18 @@ class VijetaViewModel(
     private val _activeQuiz = MutableStateFlow<ActiveQuizUiState?>(null)
     val activeQuiz: StateFlow<ActiveQuizUiState?> = _activeQuiz.asStateFlow()
     private var timerJob: Job? = null
-    private var explanationJob: Job? = null
 
     init {
         viewModelScope.launch {
             _isSeeding.value = true
             contentRepo.ensureSeeded()
             _isSeeding.value = false
+            syncContentPacksInternal(showToastOnResult = false)
         }
         viewModelScope.launch {
-            firestoreRepo.ensureUserProfile().onFailure {
+            val sessionId = prefs.getOrCreateDeviceSessionId()
+            _deviceSessionId.value = sessionId
+            firestoreRepo.ensureUserProfile(activeSessionId = sessionId).onFailure {
                 _errorBanner.value = friendlyFirestoreMessage(it)
             }
             _isAdmin.value = firestoreRepo.checkIsAdmin()
@@ -307,57 +395,121 @@ class VijetaViewModel(
     fun clearError() { _errorBanner.value = null }
     fun showToast(msg: String) { _toastMessage.value = msg }
 
-    fun setDarkTheme(isDark: Boolean) {
-        viewModelScope.launch { prefs.setDarkTheme(isDark) }
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { prefs.setThemeMode(mode) }
     }
 
     fun setTargetExamProfile(profile: TargetExamProfile) {
         viewModelScope.launch { prefs.setTargetExamProfile(profile) }
     }
 
-    fun persistLastInterstitialTimestamp(epochMs: Long) {
-        viewModelScope.launch { prefs.setLastInterstitialEpochMs(epochMs) }
-    }
-
-    fun grantRewardedAiTutorCredits() {
+    fun setSelectedExams(examIds: List<String>) {
         viewModelScope.launch {
-            prefs.grantRewardedAiTutorCredits()
-            _toastMessage.value = "3 अतिरिक्त AI व्याख्या क्रेडिट अनलॉक हुए!"
+            prefs.setSelectedExams(examIds)
+            firestoreRepo.updateUserSettingsOnCloud(targetExams = examIds)
         }
     }
 
-    fun askAiDoubtTutor(mcq: McqEntity, studentQuestion: String = "") {
+    fun setDailyQuestionGoal(goal: Int) {
         viewModelScope.launch {
-            val remaining = aiTutorRemainingToday.value
-            if (remaining <= 0) {
-                _toastMessage.value = "दैनिक AI व्याख्या सीमा समाप्त हो गई है। रिवॉर्डेड विज्ञापन देखकर अतिरिक्त 3 क्रेडिट अनलॉक करें।"
-                _aiTutorState.value = AiTutorUiState.Error("दैनिक कोटा समाप्त")
-                return@launch
+            prefs.setDailyQuestionGoal(goal)
+            firestoreRepo.updateUserSettingsOnCloud(dailyGoal = goal)
+        }
+    }
+
+    fun setMarkingScheme(positive: Double, negative: Double) {
+        viewModelScope.launch {
+            prefs.setMarkingScheme(positive, negative)
+            firestoreRepo.updateUserSettingsOnCloud(positiveMarks = positive, negativeMarks = negative)
+        }
+    }
+
+    fun setRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setRemindersEnabled(enabled) }
+    }
+
+    fun completeOnboarding(selectedExams: List<String>, dailyGoal: Int, skipped: Boolean = false) {
+        viewModelScope.launch {
+            if (!skipped) {
+                prefs.setSelectedExams(selectedExams)
+                prefs.setDailyQuestionGoal(dailyGoal)
+                firestoreRepo.updateUserSettingsOnCloud(targetExams = selectedExams, dailyGoal = dailyGoal)
             }
-            _aiTutorState.value = AiTutorUiState.Loading
-            val consumed = prefs.consumeAiTutorCredit()
-            if (!consumed) {
-                _toastMessage.value = "क्रेडिट उपलब्ध नहीं है।"
-                _aiTutorState.value = AiTutorUiState.Error("क्रेडिट उपलब्ध नहीं")
-                return@launch
-            }
-            try {
-                val notes = contentRepo.findGroundingNotesForMcq(mcq, limit = 4)
-                val explanation = aiRepo.explainMcqDoubtForStudent(
-                    mcq = mcq,
-                    groundingNotes = notes,
-                    studentQuestion = studentQuestion,
-                    firebaseReady = firestoreRepo.isFirebaseAvailable
+            prefs.setOnboardingCompleted(true)
+        }
+    }
+
+    fun claimCurrentDeviceSession() {
+        viewModelScope.launch {
+            val sid = prefs.getOrCreateDeviceSessionId()
+            _deviceSessionId.value = sid
+            firestoreRepo.updateUserSettingsOnCloud(activeSessionId = sid)
+                .onSuccess { _toastMessage.value = "यह डिवाइस सक्रिय सत्र के रूप में सेट किया गया।" }
+                .onFailure { _errorBanner.value = friendlyFirestoreMessage(it) }
+        }
+    }
+
+    fun deleteUserAccount(onSignedOut: () -> Unit) {
+        viewModelScope.launch {
+            val cloudRes = firestoreRepo.deleteUserAccountAndCloudData()
+            if (cloudRes.isFailure) {
+                _errorBanner.value = friendlyFirestoreMessage(
+                    cloudRes.exceptionOrNull() ?: IllegalStateException("खाता हटाने में त्रुटि हुई। कृपया पुनः साइन-इन करके प्रयास करें।")
                 )
-                _aiTutorState.value = AiTutorUiState.Success(explanation)
-            } catch (e: Exception) {
-                _aiTutorState.value = AiTutorUiState.Error(e.localizedMessage ?: "व्याख्या प्राप्त करने में त्रुटि")
+                return@launch
             }
+            progressRepo.clearUserProgressLocal(currentUserId)
+            prefs.clearUserLocalPrefs()
+            _toastMessage.value = "आपका खाता और सारा डेटा सफलतापूर्वक हटा दिया गया।"
+            onSignedOut()
         }
     }
 
-    fun clearAiTutorState() {
-        _aiTutorState.value = AiTutorUiState.Idle
+    fun persistLastInterstitialTimestamp(epochMs: Long) {
+        viewModelScope.launch { prefs.recordInterstitialShownForAdCap(epochMs) }
+    }
+
+    fun retryPackSync() {
+        viewModelScope.launch { syncContentPacksInternal(showToastOnResult = true) }
+    }
+
+    private suspend fun syncContentPacksInternal(
+        targetSubjects: Set<String>? = null,
+        showToastOnResult: Boolean
+    ) {
+        val syncRepo = packSyncRepo ?: return
+        if (appContext != null && !isNetworkConnected(appContext)) {
+            _packSyncState.value = PackSyncUiState.Error("ऑफ़लाइन मोड — इंटरनेट से जुड़कर सामग्री पैक सिंक करें।")
+            if (showToastOnResult) {
+                _toastMessage.value = "इंटरनेट उपलब्ध नहीं है। ऑनलाइन आकर पुनः प्रयास करें।"
+            }
+            return
+        }
+        _packSyncState.value = PackSyncUiState.Syncing
+        syncRepo.syncAllUpdatedPacks(targetSubjects).onSuccess { summary ->
+            if (summary.updatedSubjects.isEmpty() && summary.failedSubjects.isNotEmpty()) {
+                _packSyncState.value = PackSyncUiState.Error(summary.message.ifBlank { "पैक सिंक विफल रहा।" })
+            } else {
+                _packSyncState.value = PackSyncUiState.Synced(summary.message.ifBlank { "सामग्री अद्यतन है" })
+            }
+            if (showToastOnResult && summary.message.isNotBlank()) {
+                _toastMessage.value = summary.message
+            }
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "सामग्री पैक डाउनलोड नहीं हो सके।"
+            _packSyncState.value = PackSyncUiState.Error(msg)
+            if (showToastOnResult) _toastMessage.value = msg
+        }
+    }
+
+    private fun isNetworkConnected(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
     }
 
     // Practice & Flashcards observations (Notes kept server/Admin-only)
@@ -392,11 +544,10 @@ class VijetaViewModel(
     fun startTopicSetQuiz(
         subjectId: String,
         topicHi: String,
-        setIndex: Int,
-        aiOnly: Boolean = false
+        setIndex: Int
     ) {
         viewModelScope.launch {
-            val mcqs = contentRepo.getMcqSet(subjectId, topicHi, setIndex, setSize = 25, aiOnly = aiOnly)
+            val mcqs = contentRepo.getMcqSet(subjectId, topicHi, setIndex, setSize = 25, aiOnly = false)
             if (mcqs.isEmpty()) {
                 _toastMessage.value = "इस सेट में अभी प्रश्न उपलब्ध नहीं हैं।"
                 return@launch
@@ -405,26 +556,29 @@ class VijetaViewModel(
                 subjectId = subjectId,
                 topicHi = topicHi,
                 setIndex = setIndex,
-                mode = if (aiOnly) "AI_NEW" else "SET",
-                mcqs = mcqs
+                mode = "SET",
+                mcqs = mcqs,
+                positiveMarksPerQ = positiveMarks.value,
+                negativeMarksPerQ = negativeMarks.value
             )
         }
     }
 
-    fun startAllTopicsMixQuiz(subjectId: String, aiOnly: Boolean = false) {
+    fun startAllTopicsMixQuiz(subjectId: String) {
         viewModelScope.launch {
-            val mcqs = contentRepo.getRandomMixMcqs(subjectId, limit = 25, aiOnly = aiOnly)
+            val mcqs = contentRepo.getRandomMixMcqs(subjectId, limit = 25, aiOnly = false)
             if (mcqs.isEmpty()) {
                 _toastMessage.value = "इस विषय में पर्याप्त प्रश्न उपलब्ध नहीं हैं।"
                 return@launch
             }
-            val label = if (aiOnly) "AI नए प्रश्न (मिश्रित)" else "सभी विषय मिश्रित अभ्यास"
             _quizIntro.value = QuizIntroUiState(
                 subjectId = subjectId,
-                topicHi = label,
+                topicHi = "सभी विषय मिश्रित अभ्यास",
                 setIndex = 0,
-                mode = if (aiOnly) "AI_NEW" else "MIX",
-                mcqs = mcqs
+                mode = "MIX",
+                mcqs = mcqs,
+                positiveMarksPerQ = positiveMarks.value,
+                negativeMarksPerQ = negativeMarks.value
             )
         }
     }
@@ -442,7 +596,9 @@ class VijetaViewModel(
                 topicHi = "${profile.shortBadgeHi} पूर्ण मॉक (${mcqs.size} प्रश्न)",
                 setIndex = 0,
                 mode = "FULL_MOCK",
-                mcqs = mcqs
+                mcqs = mcqs,
+                positiveMarksPerQ = positiveMarks.value,
+                negativeMarksPerQ = negativeMarks.value
             )
         }
     }
@@ -459,7 +615,9 @@ class VijetaViewModel(
                 topicHi = mcq.topicHi,
                 setIndex = 0,
                 mode = "SET",
-                mcqs = ordered
+                mcqs = ordered,
+                positiveMarksPerQ = positiveMarks.value,
+                negativeMarksPerQ = negativeMarks.value
             )
         }
     }
@@ -488,7 +646,9 @@ class VijetaViewModel(
                 topicHi = filter.labelHi,
                 setIndex = 0,
                 mode = "MISTAKES",
-                mcqs = mcqs
+                mcqs = mcqs,
+                positiveMarksPerQ = positiveMarks.value,
+                negativeMarksPerQ = negativeMarks.value
             )
         }
     }
@@ -536,7 +696,6 @@ class VijetaViewModel(
                 remainingSeconds = safeRem
             )
             startTimer()
-            triggerExplanationEnrichment(mcqs)
         }
     }
 
@@ -553,7 +712,6 @@ class VijetaViewModel(
                 remainingSeconds = attempt.remainingSeconds.toInt(),
                 completedAttempt = attempt
             )
-            triggerExplanationEnrichment(mcqs)
         }
     }
 
@@ -564,7 +722,7 @@ class VijetaViewModel(
         mode: String,
         mcqs: List<McqEntity>
     ) {
-        val duration = mcqs.size * 60 // 60 sec per question (25 mins for 25 Qs)
+        val duration = mcqs.size * 60 // 60 sec per question
         val res = progressRepo.startQuizAttempt(
             userId = currentUserId,
             subjectId = subjectId,
@@ -572,7 +730,9 @@ class VijetaViewModel(
             setIndex = setIndex,
             mode = mode,
             questionIds = mcqs.map { it.id },
-            durationSeconds = duration
+            durationSeconds = duration,
+            positiveMarksPerQ = positiveMarks.value,
+            negativeMarksPerQ = negativeMarks.value
         )
         res.onSuccess { attempt ->
             _activeQuiz.value = ActiveQuizUiState(
@@ -585,44 +745,8 @@ class VijetaViewModel(
                 remainingSeconds = duration
             )
             startTimer()
-            triggerExplanationEnrichment(mcqs)
         }.onFailure {
             _errorBanner.value = friendlyFirestoreMessage(it)
-        }
-    }
-
-    private fun triggerExplanationEnrichment(mcqs: List<McqEntity>) {
-        val missing = mcqs.filter { Taxonomy.needsExplanationEnrichment(it.explanationHi) }
-        if (missing.isEmpty()) return
-        explanationJob?.cancel()
-        explanationJob = viewModelScope.launch {
-            _activeQuiz.update { it?.copy(isEnrichingExplanations = true) }
-            try {
-                val notesMap = missing.associate { m ->
-                    m.id to contentRepo.findGroundingNotesForMcq(m, limit = 6)
-                }
-                val enriched = aiRepo.enrichMissingExplanations(
-                    mcqs = missing,
-                    notesByMcqId = notesMap,
-                    firebaseReady = firestoreRepo.isFirebaseAvailable
-                )
-                enriched.forEach { (mcqId, expHi) ->
-                    contentRepo.updateMcqExplanation(mcqId, expHi)
-                }
-                _activeQuiz.update { state ->
-                    state ?: return@update null
-                    val updatedList = state.mcqs.map { m ->
-                        val nextExp = enriched[m.id]
-                        if (nextExp != null) m.copy(explanationHi = nextExp) else m
-                    }
-                    state.copy(mcqs = updatedList, isEnrichingExplanations = false)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("VijetaVM", "Explanation enrichment skipped", e)
-                _activeQuiz.update { it?.copy(isEnrichingExplanations = false) }
-            }
         }
     }
 
@@ -655,73 +779,9 @@ class VijetaViewModel(
         }
     }
 
-    fun toggleQuizLanguage(targetMcqId: String? = null) {
-        val state = _activeQuiz.value ?: return
-        val nextEnglish = !state.isEnglishMode
-        _activeQuiz.update { it?.copy(isEnglishMode = nextEnglish) }
-        if (!nextEnglish) return
-        val resolvedId = targetMcqId ?: state.mcqs.getOrNull(state.currentIndex)?.id ?: return
-        translateMcqIfNeeded(resolvedId, showOfflineToast = true)
-    }
-
-    fun ensureQuestionEnglish(mcqId: String) {
-        val state = _activeQuiz.value ?: return
-        if (!state.isEnglishMode) return
-        translateMcqIfNeeded(mcqId, showOfflineToast = false)
-    }
-
-    private fun translateCurrentIfNeeded(showOfflineToast: Boolean = false) {
-        val state = _activeQuiz.value ?: return
-        if (!state.isEnglishMode) return
-        val currentMcq = state.mcqs.getOrNull(state.currentIndex) ?: return
-        translateMcqIfNeeded(currentMcq.id, showOfflineToast = showOfflineToast)
-    }
-
-    private fun translateMcqIfNeeded(mcqId: String, showOfflineToast: Boolean = false) {
-        val state = _activeQuiz.value ?: return
-        if (!state.isEnglishMode) return
-        val targetMcq = state.mcqs.firstOrNull { it.id == mcqId } ?: return
-        if (targetMcq.hasEnglishContent()) return
-
-        if (!firestoreRepo.isFirebaseAvailable) {
-            if (showOfflineToast) {
-                _toastMessage.value = "अंग्रेजी अनुवाद के लिए ऑनलाइन AI सिंक आवश्यक है; हिंदी पाठ दिखाया जा रहा है।"
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            _activeQuiz.update { it?.copy(isTranslatingQuestion = true) }
-            val translated = aiRepo.translateMcqToEnglish(targetMcq, firebaseReady = true)
-            if (translated != null) {
-                contentRepo.updateMcqEnglishContent(
-                    mcqId = targetMcq.id,
-                    questionEn = translated.questionEn,
-                    optionsEn = translated.optionsEn,
-                    explanationEn = translated.explanationEn
-                )
-                _activeQuiz.update { cur ->
-                    cur ?: return@update null
-                    val updatedList = cur.mcqs.map { m ->
-                        if (m.id == targetMcq.id) {
-                            m.copy(
-                                questionEn = translated.questionEn,
-                                option0En = translated.optionsEn[0],
-                                option1En = translated.optionsEn[1],
-                                option2En = translated.optionsEn[2],
-                                option3En = translated.optionsEn[3],
-                                explanationEn = translated.explanationEn
-                            )
-                        } else m
-                    }
-                    cur.copy(mcqs = updatedList, isTranslatingQuestion = false)
-                }
-            } else {
-                _activeQuiz.update { it?.copy(isTranslatingQuestion = false) }
-                if (showOfflineToast) {
-                    _toastMessage.value = "इस प्रश्न का अंग्रेजी अनुवाद अभी उपलब्ध नहीं हो सका।"
-                }
-            }
+    fun toggleQuizLanguage(@Suppress("UNUSED_PARAMETER") targetMcqId: String? = null) {
+        _activeQuiz.update { state ->
+            state?.copy(isEnglishMode = !state.isEnglishMode)
         }
     }
 
@@ -744,8 +804,13 @@ class VijetaViewModel(
     fun selectAnswer(mcqId: String, optionIndex: Int) {
         _activeQuiz.update { state ->
             state ?: return@update null
+            val nextAnswers = if (optionIndex < 0) {
+                state.answers - mcqId
+            } else {
+                state.answers + (mcqId to optionIndex)
+            }
             state.copy(
-                answers = state.answers + (mcqId to optionIndex),
+                answers = nextAnswers,
                 visitedIds = state.visitedIds + mcqId
             )
         }
@@ -774,7 +839,6 @@ class VijetaViewModel(
                 visitedIds = state.visitedIds + nextId
             )
         }
-        translateCurrentIfNeeded(showOfflineToast = false)
         viewModelScope.launch { persistCurrentQuizProgress() }
     }
 
@@ -816,15 +880,11 @@ class VijetaViewModel(
                 remainingSeconds = state.remainingSeconds
             )
             res.onSuccess { completed ->
-                // Immediate results — no interstitial ad! Ensure any cross-reference explanations are resolved.
+                prefs.recordCompletedQuizForAdCap()
                 _activeQuiz.update { cur ->
                     cur?.copy(isSubmitting = false, completedAttempt = completed)
                 }
-                _postQuizCompletedQuestions.emit(completed.correctCount.toInt() + completed.incorrectCount.toInt())
-                val latestMcqs = _activeQuiz.value?.mcqs ?: state.mcqs
-                if (latestMcqs.any { Taxonomy.needsExplanationEnrichment(it.explanationHi) }) {
-                    triggerExplanationEnrichment(latestMcqs)
-                }
+                _postQuizCompletedQuestions.emit(completed.questionIds.size)
             }.onFailure { err ->
                 _activeQuiz.update { it?.copy(isSubmitting = false) }
                 _errorBanner.value = friendlyFirestoreMessage(err)
@@ -838,7 +898,6 @@ class VijetaViewModel(
             progressRepo.syncPendingOnly(currentUserId)
         }
         timerJob?.cancel()
-        explanationJob?.cancel()
         _activeQuiz.value = null
     }
 
@@ -893,6 +952,5 @@ class VijetaViewModel(
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
-        explanationJob?.cancel()
     }
 }

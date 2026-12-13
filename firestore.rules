@@ -47,6 +47,11 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
         (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        (!('activeSessionId' in data) || (data.activeSessionId is string && data.activeSessionId.size() <= 128)) &&
+        (!('targetExams' in data) || (data.targetExams is list && data.targetExams.size() <= 12)) &&
+        (!('dailyGoal' in data) || (data.dailyGoal is int && data.dailyGoal >= 10 && data.dailyGoal <= 200)) &&
+        (!('positiveMarks' in data) || (data.positiveMarks is number && data.positiveMarks >= 0.5 && data.positiveMarks <= 10.0)) &&
+        (!('negativeMarks' in data) || (data.negativeMarks is number && data.negativeMarks >= 0.0 && data.negativeMarks <= 10.0)) &&
         data.totalSolved is int && data.totalSolved >= 0 && data.totalSolved <= 1000000 &&
         data.totalCorrect is int && data.totalCorrect >= 0 && data.totalCorrect <= data.totalSolved &&
         isValidTimestamp(data.createdAt) &&
@@ -65,20 +70,24 @@ service cloud.firestore {
         data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
         (!('setIndex' in data) || (data.setIndex is int && data.setIndex >= 0 && data.setIndex <= 1000)) &&
         data.mode in ['SET', 'MIX', 'MISTAKES', 'AI_NEW', 'FULL_MOCK'] &&
-        data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 100 &&
+        data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 200 &&
         data.questionIds[0] is string &&
-        data.answers is map && data.answers.size() <= 100 &&
-        data.markedIds is list && data.markedIds.size() <= 100 &&
+        data.answers is map && data.answers.size() <= 200 &&
+        data.markedIds is list && data.markedIds.size() <= 200 &&
         (data.markedIds.size() == 0 || data.markedIds[0] is string) &&
         data.currentIndex is int && data.currentIndex >= 0 && data.currentIndex < data.questionIds.size() &&
-        data.remainingSeconds is int && data.remainingSeconds >= 0 && data.remainingSeconds <= 14400 &&
-        data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 14400 &&
+        data.remainingSeconds is int && data.remainingSeconds >= 0 && data.remainingSeconds <= 18000 &&
+        data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 18000 &&
         data.status in ['IN_PROGRESS', 'COMPLETED'] &&
-        data.score is int && data.score >= 0 && data.score <= 1000 &&
-        data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 100 &&
-        data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 100 &&
-        data.skippedCount is int && data.skippedCount >= 0 && data.skippedCount <= 100 &&
-        data.timeConsumedSeconds is int && data.timeConsumedSeconds >= 0 && data.timeConsumedSeconds <= 14400 &&
+        data.score is int && data.score >= 0 && data.score <= 200000 &&
+        (!('netScore' in data) || (data.netScore is number && data.netScore >= -2000.0 && data.netScore <= 2000.0)) &&
+        (!('maxScore' in data) || (data.maxScore is number && data.maxScore >= 0.0 && data.maxScore <= 2000.0)) &&
+        (!('positiveMarks' in data) || (data.positiveMarks is number && data.positiveMarks >= 0.5 && data.positiveMarks <= 10.0)) &&
+        (!('negativeMarks' in data) || (data.negativeMarks is number && data.negativeMarks >= 0.0 && data.negativeMarks <= 10.0)) &&
+        data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 200 &&
+        data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 200 &&
+        data.skippedCount is int && data.skippedCount >= 0 && data.skippedCount <= 200 &&
+        data.timeConsumedSeconds is int && data.timeConsumedSeconds >= 0 && data.timeConsumedSeconds <= 18000 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt) &&
         (!('completedAt' in data) || isValidTimestamp(data.completedAt));
@@ -90,7 +99,7 @@ service cloud.firestore {
         isValidSubjectId(data.subjectId) &&
         data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
         data.wrongCount is int && data.wrongCount >= 1 && data.wrongCount <= 10000 &&
-        data.lastSelectedIndex is int && data.lastSelectedIndex >= -1 && data.lastSelectedIndex <= 3 &&
+        data.lastSelectedIndex is int && data.lastSelectedIndex >= -1 && data.lastSelectedIndex <= 4 &&
         data.status in ['WRONG', 'CORRECTED'] &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -121,7 +130,7 @@ service cloud.firestore {
     }
 
     function isValidPublishedContent(data) {
-      return data.contentType in ['NOTE', 'MCQ'] &&
+      return data.contentType in ['NOTE', 'MCQ', 'FLASHCARD'] &&
         isValidSubjectId(data.subjectId) &&
         data.topicHi is string && data.topicHi.size() >= 1 && data.topicHi.size() <= 200 &&
         data.status in ['APPROVED', 'ARCHIVED'] &&
@@ -132,10 +141,19 @@ service cloud.firestore {
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         (!('titleHi' in data) || (data.titleHi is string && data.titleHi.size() <= 500)) &&
         (!('contentHi' in data) || (data.contentHi is string && data.contentHi.size() <= 20000)) &&
+        (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 500)) &&
+        (!('contentEn' in data) || (data.contentEn is string && data.contentEn.size() <= 20000)) &&
+        (!('frontHi' in data) || (data.frontHi is string && data.frontHi.size() <= 2000)) &&
+        (!('backHi' in data) || (data.backHi is string && data.backHi.size() <= 4000)) &&
+        (!('frontEn' in data) || (data.frontEn is string && data.frontEn.size() <= 2000)) &&
+        (!('backEn' in data) || (data.backEn is string && data.backEn.size() <= 4000)) &&
         (!('questionHi' in data) || (data.questionHi is string && data.questionHi.size() <= 2000)) &&
         (!('optionsHi' in data) || (data.optionsHi is list && data.optionsHi.size() <= 4 && (data.optionsHi.size() == 0 || data.optionsHi[0] is string))) &&
+        (!('questionEn' in data) || (data.questionEn is string && data.questionEn.size() <= 2000)) &&
+        (!('optionsEn' in data) || (data.optionsEn is list && data.optionsEn.size() <= 4 && (data.optionsEn.size() == 0 || data.optionsEn[0] is string))) &&
         (!('correctIndex' in data) || (data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3)) &&
         (!('explanationHi' in data) || (data.explanationHi is string && data.explanationHi.size() <= 10000)) &&
+        (!('explanationEn' in data) || (data.explanationEn is string && data.explanationEn.size() <= 10000)) &&
         (!('examSource' in data) || (data.examSource is string && data.examSource.size() <= 200)) &&
         (!('difficulty' in data) || (data.difficulty is string && data.difficulty.size() <= 40)) &&
         (!('pageRef' in data) || (data.pageRef is string && data.pageRef.size() <= 100)) &&
@@ -149,6 +167,10 @@ service cloud.firestore {
         (data.contentType != 'NOTE' || (
           'titleHi' in data && data.titleHi is string && data.titleHi.size() >= 1 &&
           'contentHi' in data && data.contentHi is string && data.contentHi.size() >= 1
+        )) &&
+        (data.contentType != 'FLASHCARD' || (
+          'frontHi' in data && data.frontHi is string && data.frontHi.size() >= 1 &&
+          'backHi' in data && data.backHi is string && data.backHi.size() >= 1
         )) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -258,7 +280,7 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
         incoming().keys().hasAll(['userId', 'displayName', 'totalSolved', 'totalCorrect', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'totalSolved', 'totalCorrect', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'totalSolved', 'totalCorrect', 'activeSessionId', 'targetExams', 'dailyGoal', 'positiveMarks', 'negativeMarks', 'createdAt', 'updatedAt']) &&
         incoming().totalSolved == 0 &&
         incoming().totalCorrect == 0 &&
         isValidUserProfile(incoming(), userId);
@@ -268,9 +290,9 @@ service cloud.firestore {
         isValidUserProfile(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'totalSolved', 'totalCorrect', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'totalSolved', 'totalCorrect', 'activeSessionId', 'targetExams', 'dailyGoal', 'positiveMarks', 'negativeMarks', 'updatedAt']);
 
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
 
       match /quiz_attempts/{attemptId} {
         allow get: if isValidId(attemptId) && (isOwner(userId) || isAdmin());
@@ -278,9 +300,9 @@ service cloud.firestore {
 
         allow create: if isOwner(userId) &&
           isValidId(attemptId) &&
-          incoming().status == 'IN_PROGRESS' &&
+          incoming().status in ['IN_PROGRESS', 'COMPLETED'] &&
           incoming().keys().hasAll(['userId', 'subjectId', 'topicHi', 'mode', 'questionIds', 'answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'durationSeconds', 'status', 'score', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'subjectId', 'topicHi', 'setIndex', 'mode', 'questionIds', 'answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'durationSeconds', 'status', 'score', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'createdAt', 'updatedAt', 'completedAt']) &&
+          incoming().keys().hasOnly(['userId', 'subjectId', 'topicHi', 'setIndex', 'mode', 'questionIds', 'answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'durationSeconds', 'status', 'score', 'netScore', 'maxScore', 'positiveMarks', 'negativeMarks', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'createdAt', 'updatedAt', 'completedAt']) &&
           isValidQuizAttempt(incoming(), userId);
 
         allow update: if (isOwner(userId) || isAdmin()) &&
@@ -290,7 +312,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           (isAdmin() || (
             existing().status == 'IN_PROGRESS' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'status', 'score', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'completedAt', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'markedIds', 'currentIndex', 'remainingSeconds', 'status', 'score', 'netScore', 'maxScore', 'positiveMarks', 'negativeMarks', 'correctCount', 'incorrectCount', 'skippedCount', 'timeConsumedSeconds', 'completedAt', 'updatedAt'])
           ));
 
         allow delete: if isValidId(attemptId) && (isOwner(userId) || isAdmin());
@@ -371,7 +393,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (existing().status == 'APPROVED' || isAdmin());
       allow create: if isAdmin() && isValidId(itemId) && isValidPublishedContent(incoming()) &&
         incoming().keys().hasAll(['contentType', 'subjectId', 'topicHi', 'status', 'source', 'isAutoAddedFromExam', 'isAiGenerated', 'isCurrentAffairs', 'createdBy', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['contentType', 'subjectId', 'topicHi', 'status', 'source', 'isAutoAddedFromExam', 'isAiGenerated', 'isCurrentAffairs', 'titleHi', 'contentHi', 'questionHi', 'optionsHi', 'correctIndex', 'explanationHi', 'examSource', 'difficulty', 'pageRef', 'blueprintId', 'stemHash', 'createdBy', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['contentType', 'subjectId', 'topicHi', 'status', 'source', 'isAutoAddedFromExam', 'isAiGenerated', 'isCurrentAffairs', 'titleHi', 'contentHi', 'titleEn', 'contentEn', 'frontHi', 'backHi', 'frontEn', 'backEn', 'questionHi', 'optionsHi', 'questionEn', 'optionsEn', 'correctIndex', 'explanationHi', 'explanationEn', 'examSource', 'difficulty', 'pageRef', 'blueprintId', 'stemHash', 'createdBy', 'createdAt', 'updatedAt']);
       allow update: if isAdmin() && isValidId(itemId) && isValidPublishedContent(incoming()) &&
         incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(itemId);

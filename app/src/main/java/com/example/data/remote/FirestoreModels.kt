@@ -17,6 +17,11 @@ data class UserProfile(
     val photoUrl: String = "",
     val totalSolved: Long = 0L,
     val totalCorrect: Long = 0L,
+    val activeSessionId: String = "",
+    val targetExams: List<String> = emptyList(),
+    val dailyGoal: Long = 25L,
+    val positiveMarks: Double = 2.0,
+    val negativeMarks: Double = 2.0 / 3.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -38,6 +43,10 @@ data class QuizAttempt(
     val durationSeconds: Long = 1500L,
     val status: String = "IN_PROGRESS", // IN_PROGRESS | COMPLETED
     val score: Long = 0L,
+    val netScore: Double = 0.0,
+    val maxScore: Double = 0.0,
+    val positiveMarks: Double = 2.0,
+    val negativeMarks: Double = 2.0 / 3.0,
     val correctCount: Long = 0L,
     val incorrectCount: Long = 0L,
     val skippedCount: Long = 0L,

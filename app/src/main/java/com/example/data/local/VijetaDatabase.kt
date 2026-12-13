@@ -22,8 +22,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NoteFtsEntity::class,
         McqFtsEntity::class
     ],
-    version = 6,
-    exportSchema = false
+    version = 7,
+    exportSchema = true
 )
 abstract class VijetaDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
@@ -247,6 +247,16 @@ abstract class VijetaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE quiz_attempts ADD COLUMN netScore REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE quiz_attempts ADD COLUMN maxScore REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE quiz_attempts ADD COLUMN positiveMarks REAL NOT NULL DEFAULT 2.0")
+                db.execSQL("ALTER TABLE quiz_attempts ADD COLUMN negativeMarks REAL NOT NULL DEFAULT 0.6666666666666666")
+                db.execSQL("UPDATE quiz_attempts SET netScore = CAST(score AS REAL) / 100.0 WHERE netScore = 0.0 AND score > 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: VijetaDatabase? = null
 
@@ -262,7 +272,8 @@ abstract class VijetaDatabase : RoomDatabase() {
                         MIGRATION_2_3,
                         MIGRATION_3_4,
                         MIGRATION_4_5,
-                        MIGRATION_5_6
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
                     )
                     .build()
                     .also { INSTANCE = it }

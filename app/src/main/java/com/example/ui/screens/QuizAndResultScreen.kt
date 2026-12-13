@@ -172,7 +172,7 @@ fun QuizIntroScreen(
                 }
             }
 
-            val setSuffix = if (introState.mode == "SET" || introState.mode == "AI_NEW") {
+            val setSuffix = if (introState.mode == "SET") {
                 " • सेट ${introState.setIndex + 1}"
             } else ""
 
@@ -218,7 +218,7 @@ fun QuizIntroScreen(
                             .height(36.dp)
                             .background(MaterialTheme.colorScheme.outline)
                     )
-                    IntroStatColumn("MARKS", "${introState.totalMarks}", Modifier.weight(1f))
+                    IntroStatColumn("MARKS", introState.totalMarksDisplay, Modifier.weight(1f))
                     Box(
                         modifier = Modifier
                             .width(1.dp)
@@ -235,8 +235,10 @@ fun QuizIntroScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val posStr = Taxonomy.formatMarksValue(introState.positiveMarksPerQ)
+                val negStr = Taxonomy.formatMarksValue(introState.negativeMarksPerQ)
                 Text(
-                    text = "RPSC अंक योजना: सही उत्तर: +2 अंक  •  गलत उत्तर: -2/3 अंक (-0.66)  •  अनुत्तरित: 0 अंक\nसबमिट करते ही तुरंत सभी प्रश्नों की विस्तृत व्याख्या देखें।",
+                    text = "अंक योजना: सही उत्तर: +$posStr अंक  •  गलत उत्तर: -$negStr अंक  •  विकल्प E / अनुत्तरित: 0 अंक\nसबमिट करते ही तुरंत सभी प्रश्नों की विस्तृत व्याख्या देखें।",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -278,13 +280,8 @@ fun QuizAndResultHost(
     onSaveAndNext: () -> Unit,
     onSubmitQuiz: () -> Unit,
     onToggleLanguage: (targetMcqId: String?) -> Unit = {},
-    onEnsureEnglish: (mcqId: String) -> Unit = {},
     onReportQuestion: (mcq: McqEntity, reason: String, details: String) -> Unit = { _, _, _ -> },
     onToggleBookmark: (itemType: String, itemId: String, subjectId: String, topicHi: String, preview: String) -> Unit,
-    aiTutorRemainingToday: Int = 3,
-    aiTutorState: com.example.ui.viewmodel.AiTutorUiState = com.example.ui.viewmodel.AiTutorUiState.Idle,
-    onAskAiTutor: (McqEntity, String) -> Unit = { _, _ -> },
-    onUnlockRewardedAiTutor: () -> Unit = {},
     onOpenRelatedNotes: (String, String) -> Unit = { _, _ -> },
     onExit: () -> Unit
 ) {
@@ -294,13 +291,8 @@ fun QuizAndResultHost(
             quizState = quizState,
             bookmarks = bookmarks,
             onToggleLanguage = onToggleLanguage,
-            onEnsureEnglish = onEnsureEnglish,
             onReportQuestion = onReportQuestion,
             onToggleBookmark = onToggleBookmark,
-            aiTutorRemainingToday = aiTutorRemainingToday,
-            aiTutorState = aiTutorState,
-            onAskAiTutor = onAskAiTutor,
-            onUnlockRewardedAiTutor = onUnlockRewardedAiTutor,
             onOpenRelatedNotes = onOpenRelatedNotes,
             onDone = onExit
         )
@@ -452,12 +444,15 @@ fun QuizAndResultHost(
                     ) {
                         itemsIndexed(quizState.mcqs) { idx, item ->
                             val isCurrent = idx == quizState.currentIndex
-                            val isAns = quizState.answers[item.id] != null
+                            val chosen = quizState.answers[item.id]
+                            val isAns = chosen != null && chosen in 0..3
+                            val isOptionE = chosen == 4
                             val isMk = item.id in quizState.markedIds
                             val isVis = item.id in quizState.visitedIds || isCurrent
                             val chipBg = when {
                                 isCurrent -> MaterialTheme.colorScheme.primary
                                 isAns -> VijetaSuccessContainer
+                                isOptionE -> MaterialTheme.colorScheme.secondaryContainer
                                 isMk -> VijetaTertiaryContainer
                                 isVis -> VijetaErrorContainer
                                 else -> MaterialTheme.colorScheme.surfaceContainer
@@ -465,6 +460,7 @@ fun QuizAndResultHost(
                             val chipFg = when {
                                 isCurrent -> Color.White
                                 isAns -> VijetaSuccess
+                                isOptionE -> MaterialTheme.colorScheme.onSecondaryContainer
                                 isMk -> VijetaTertiary
                                 isVis -> VijetaError
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -595,7 +591,7 @@ fun QuizAndResultHost(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Meta Strip: Per-question timer +1.0 / -0.0 pills + Report + Bookmark
+            // Meta Strip: Per-question timer + configured +pos / -neg pills + Report + Bookmark
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -621,7 +617,7 @@ fun QuizAndResultHost(
                         color = VijetaSuccessContainer
                     ) {
                         Text(
-                            text = "+1.0",
+                            text = "+${Taxonomy.formatMarksValue(quizState.attempt.positiveMarks)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = VijetaSuccess,
@@ -633,25 +629,12 @@ fun QuizAndResultHost(
                         color = VijetaErrorContainer
                     ) {
                         Text(
-                            text = "-0.0",
+                            text = "-${Taxonomy.formatMarksValue(quizState.attempt.negativeMarks)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = VijetaError,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                         )
-                    }
-                    if (mcq.isAiGenerated) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "AI",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-                            )
-                        }
                     }
                 }
 
@@ -682,13 +665,19 @@ fun QuizAndResultHost(
                 }
             }
 
-            if (quizState.isTranslatingQuestion) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (quizState.isEnglishMode && !mcq.hasEnglishContent()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.testTag("quiz_no_english_label")
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                    Text("Translating to English...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "अंग्रेज़ी उपलब्ध नहीं",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
                 }
             }
 
@@ -713,7 +702,7 @@ fun QuizAndResultHost(
                 }
             }
 
-            // Roomy Dark-Bordered Option Cards numbered 1., 2., 3., 4.
+            // Roomy Option Cards numbered 1., 2., 3., 4.
             displayOptions.forEachIndexed { optIdx, optText ->
                 val isSelected = selectedOption == optIdx
                 Surface(
@@ -756,6 +745,48 @@ fun QuizAndResultHost(
                     }
                 }
             }
+
+            // 5th Option E (RPSC/RSSB "प्रयास नहीं किया / Not Attempted", 0 marks)
+            val isOptionESelected = selectedOption == 4
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isOptionESelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                border = BorderStroke(
+                    width = if (isOptionESelected) 1.5.dp else 1.dp,
+                    color = if (isOptionESelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSelectAnswer(mcq.id, 4) }
+                    .testTag("quiz_option_4")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isOptionESelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "E.",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isOptionESelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        text = "प्रयास नहीं किया (Not Attempted)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isOptionESelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     }
 
@@ -790,12 +821,14 @@ fun QuizAndResultHost(
     }
 
     if (showSubmitConfirm) {
-        val attemptedCount = quizState.answers.size
-        val unattemptedCount = (quizState.mcqs.size - attemptedCount).coerceAtLeast(0)
+        val attemptedCount = quizState.answers.values.count { it in 0..3 }
+        val optionECount = quizState.answers.values.count { it == 4 }
+        val unattemptedCount = (quizState.mcqs.size - attemptedCount - optionECount).coerceAtLeast(0)
         val markedCount = quizState.markedIds.size
         SubmitQuizModal(
             timeLeft = timerLabel,
             attemptedCount = attemptedCount,
+            optionECount = optionECount,
             unattemptedCount = unattemptedCount,
             markedCount = markedCount,
             onConfirm = {
@@ -830,6 +863,7 @@ fun QuizAndResultHost(
 private fun SubmitQuizModal(
     timeLeft: String,
     attemptedCount: Int,
+    optionECount: Int,
     unattemptedCount: Int,
     markedCount: Int,
     onConfirm: () -> Unit,
@@ -842,6 +876,10 @@ private fun SubmitQuizModal(
                 SubmitStatRow(Icons.Filled.Timer, "Time Left", timeLeft, MaterialTheme.colorScheme.primary)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 SubmitStatRow(Icons.Filled.CheckCircleOutline, "Attempted", "$attemptedCount", MaterialTheme.colorScheme.onSurface)
+                if (optionECount > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    SubmitStatRow(Icons.Filled.RemoveCircleOutline, "Not Attempted (E)", "$optionECount", MaterialTheme.colorScheme.secondary)
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 SubmitStatRow(Icons.Filled.RemoveCircleOutline, "Unattempted", "$unattemptedCount", MaterialTheme.colorScheme.onSurfaceVariant)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)

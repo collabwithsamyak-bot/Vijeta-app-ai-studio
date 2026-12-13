@@ -70,7 +70,8 @@ fun FlashcardScreen(viewModel: VijetaViewModel) {
         reviewMap = reviewMap,
         selectedSubjectId = selectedSubjectId,
         onSelectSubject = { selectedSubjectId = it },
-        onReview = { card, mastered -> viewModel.reviewFlashcard(card, mastered) }
+        onReview = { card, mastered -> viewModel.reviewFlashcard(card, mastered) },
+        initialShuffleSeed = 1
     )
 }
 
@@ -80,12 +81,14 @@ internal fun FlashcardDeckContent(
     reviewMap: Map<String, com.example.data.remote.FlashcardReview>,
     selectedSubjectId: String,
     onSelectSubject: (String) -> Unit,
-    onReview: (com.example.data.local.FlashcardEntity, Boolean) -> Unit
+    onReview: (com.example.data.local.FlashcardEntity, Boolean) -> Unit,
+    initialShuffleSeed: Int = 0
 ) {
     var dueOnly by remember { mutableStateOf(false) }
-    var shuffleSeed by remember { mutableIntStateOf(0) }
+    var shuffleSeed by remember { mutableIntStateOf(initialShuffleSeed) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var isFlipped by remember { mutableStateOf(false) }
+    var isEnglishMode by remember { mutableStateOf(false) }
 
     val nowMs = remember(reviewMap.size, dueOnly) { System.currentTimeMillis() }
     val cards = remember(rawCards, shuffleSeed, dueOnly, reviewMap, nowMs) {
@@ -186,7 +189,29 @@ internal fun FlashcardDeckContent(
                 )
             }
 
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isEnglishMode) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (isEnglishMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier
+                    .clickable { isEnglishMode = !isEnglishMode }
+                    .testTag("flashcard_lang_toggle")
+            ) {
+                Text(
+                    text = "E|अ",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isEnglishMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
+            }
+
+            Spacer(Modifier.width(6.dp))
 
             OutlinedButton(
                 onClick = {
@@ -282,12 +307,27 @@ internal fun FlashcardDeckContent(
                                 }
                             }
 
-                            Text(
-                                text = currentCard.frontHi,
-                                style = MaterialTheme.typography.titleLarge,
-                                textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            val cardHasEn = currentCard.frontEn.isNotBlank() || currentCard.backEn.isNotBlank()
+                            val displayFront = if (isEnglishMode && currentCard.frontEn.isNotBlank()) currentCard.frontEn else currentCard.frontHi
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isEnglishMode && !cardHasEn) {
+                                    Text(
+                                        text = "अंग्रेज़ी उपलब्ध नहीं",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("flashcard_no_english_label")
+                                    )
+                                }
+                                Text(
+                                    text = displayFront,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -307,6 +347,7 @@ internal fun FlashcardDeckContent(
                             }
                         }
                     } else {
+                        val displayBack = if (isEnglishMode && currentCard.backEn.isNotBlank()) currentCard.backEn else currentCard.backHi
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -322,7 +363,7 @@ internal fun FlashcardDeckContent(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = currentCard.backHi,
+                                text = displayBack,
                                 style = MaterialTheme.typography.titleMedium,
                                 textAlign = TextAlign.Center,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -402,9 +443,10 @@ internal fun FlashcardDeckContent(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "पिछला कार्ड")
                     }
                     Text(
-                        text = "Spaced Repetition सक्रिय",
+                        text = "दैनिक लक्ष्य: 20 कार्ड • याद: $masteredInView",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("flashcard_daily_target")
                     )
                     IconButton(
                         onClick = {

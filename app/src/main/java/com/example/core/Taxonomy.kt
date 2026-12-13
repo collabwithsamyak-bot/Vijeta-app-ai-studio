@@ -152,4 +152,15 @@ object Taxonomy {
             .distinct()
             .take(maxKeywords)
     }
+
+    fun formatMarksValue(marks: Double): String {
+        val absVal = kotlin.math.abs(marks)
+        return when {
+            absVal < 0.005 -> "0"
+            kotlin.math.abs(absVal - (2.0 / 3.0)) < 0.02 -> "2/3"
+            kotlin.math.abs(absVal - (1.0 / 3.0)) < 0.02 -> "1/3"
+            kotlin.math.abs(absVal - kotlin.math.round(absVal)) < 0.01 -> kotlin.math.round(absVal).toInt().toString()
+            else -> "%.2f".format(absVal).trimEnd('0').trimEnd('.')
+        }
+    }
 }

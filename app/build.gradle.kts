@@ -54,8 +54,12 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    buildConfigField("String", "BACKEND_BASE_URL", "\"https://api.vijeta-gk.com/\"")
-    buildConfigField("String", "CDN_MANIFEST_URL", "\"https://cdn.vijeta-gk.com/packs/manifest.json\"")
+    val backendBaseUrl = (System.getenv("BACKEND_BASE_URL") ?: (project.findProperty("BACKEND_BASE_URL") as? String))
+      ?: "https://api.vijeta-gk.com/"
+    val cdnManifestUrl = (System.getenv("CDN_MANIFEST_URL") ?: (project.findProperty("CDN_MANIFEST_URL") as? String))
+      ?: "https://cdn.vijeta-gk.com/packs/manifest.json"
+    buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
+    buildConfigField("String", "CDN_MANIFEST_URL", "\"$cdnManifestUrl\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -82,11 +86,27 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      val releaseAppId = (System.getenv("ADMOB_APP_ID") ?: (project.findProperty("ADMOB_APP_ID") as? String))
+        ?: "ca-app-pub-3940256099942544~3347511713"
+      val releaseBannerId = (System.getenv("ADMOB_BANNER_ID") ?: (project.findProperty("ADMOB_BANNER_ID") as? String))
+        ?: "ca-app-pub-3940256099942544/6300978111"
+      val releaseInterstitialId = (System.getenv("ADMOB_INTERSTITIAL_ID") ?: (project.findProperty("ADMOB_INTERSTITIAL_ID") as? String))
+        ?: "ca-app-pub-3940256099942544/1033173712"
+      val releaseRewardedId = (System.getenv("ADMOB_REWARDED_ID") ?: (project.findProperty("ADMOB_REWARDED_ID") as? String))
+        ?: "ca-app-pub-3940256099942544/5224354917"
+      manifestPlaceholders["ADMOB_APP_ID"] = releaseAppId
+      buildConfigField("String", "ADMOB_BANNER_ID", "\"$releaseBannerId\"")
+      buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"$releaseInterstitialId\"")
+      buildConfigField("String", "ADMOB_REWARDED_ID", "\"$releaseRewardedId\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-3940256099942544~3347511713"
+      buildConfigField("String", "ADMOB_BANNER_ID", "\"ca-app-pub-3940256099942544/6300978111\"")
+      buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"ca-app-pub-3940256099942544/1033173712\"")
+      buildConfigField("String", "ADMOB_REWARDED_ID", "\"ca-app-pub-3940256099942544/5224354917\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -118,6 +138,10 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+}
+
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

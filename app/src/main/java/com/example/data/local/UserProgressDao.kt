@@ -25,6 +25,9 @@ interface QuizAttemptDao {
 
     @Query("UPDATE quiz_attempts SET syncStatus = 'SYNCED' WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<String>)
+
+    @Query("DELETE FROM quiz_attempts WHERE userId = :userId")
+    suspend fun deleteAllForUser(userId: String)
 }
 
 @Dao
@@ -46,6 +49,9 @@ interface MistakeRecordDao {
 
     @Query("UPDATE mistake_records SET syncStatus = 'SYNCED' WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<String>)
+
+    @Query("DELETE FROM mistake_records WHERE userId = :userId")
+    suspend fun deleteAllForUser(userId: String)
 }
 
 @Dao
@@ -73,6 +79,9 @@ interface BookmarkDao {
 
     @Query("DELETE FROM bookmarks WHERE id IN (:ids)")
     suspend fun hardDeleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM bookmarks WHERE userId = :userId")
+    suspend fun deleteAllForUser(userId: String)
 }
 
 @Dao
@@ -94,4 +103,7 @@ interface FlashcardReviewDao {
 
     @Query("UPDATE flashcard_reviews SET syncStatus = 'SYNCED' WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<String>)
+
+    @Query("DELETE FROM flashcard_reviews WHERE userId = :userId")
+    suspend fun deleteAllForUser(userId: String)
 }

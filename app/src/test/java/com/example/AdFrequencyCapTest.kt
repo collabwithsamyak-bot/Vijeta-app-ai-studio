@@ -50,4 +50,63 @@ class AdFrequencyCapTest {
         val tPlus40Min = tPlus22Min + 18L * 60L * 1000L
         assertFalse(policy.canShowInterstitial(nowMs = tPlus40Min, questionCount = 25, isAdFree = false, flagEnabled = true))
     }
+
+    @Test
+    fun interstitialPolicy_respectsNewUserGraceQuizGapAndPersistedCooldown() {
+        val policy = AdFrequencyCapPolicy()
+        val t0 = 2_000_000_000L
+
+        // New user (< 3 total completed quizzes) never sees interstitial
+        assertFalse(
+            policy.canShowInterstitial(
+                nowMs = t0,
+                questionCount = 20,
+                isAdFree = false,
+                flagEnabled = true,
+                totalCompletedQuizzes = 2,
+                quizzesSinceLastInterstitial = 5,
+                persistedLastShownMs = 0L
+            )
+        )
+
+        // Fewer than 2 quizzes completed since last interstitial -> blocked
+        assertFalse(
+            policy.canShowInterstitial(
+                nowMs = t0,
+                questionCount = 20,
+                isAdFree = false,
+                flagEnabled = true,
+                totalCompletedQuizzes = 5,
+                quizzesSinceLastInterstitial = 1,
+                persistedLastShownMs = 0L
+            )
+        )
+
+        // Persisted cooldown across app restarts (4 min ago < 10 min) -> blocked
+        assertFalse(
+            policy.canShowInterstitial(
+                nowMs = t0,
+                questionCount = 20,
+                isAdFree = false,
+                flagEnabled = true,
+                totalCompletedQuizzes = 5,
+                quizzesSinceLastInterstitial = 2,
+                persistedLastShownMs = t0 - 4L * 60L * 1000L
+            )
+        )
+
+        // Eligible once all thresholds are satisfied
+        assertTrue(
+            policy.canShowInterstitial(
+                nowMs = t0,
+                questionCount = 20,
+                isAdFree = false,
+                flagEnabled = true,
+                totalCompletedQuizzes = 5,
+                quizzesSinceLastInterstitial = 2,
+                persistedLastShownMs = t0 - 11L * 60L * 1000L
+            )
+        )
+    }
 }
+

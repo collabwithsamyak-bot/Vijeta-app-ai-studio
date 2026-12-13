@@ -25,7 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Shuffle
@@ -50,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,6 +58,7 @@ import com.example.core.Taxonomy
 import com.example.data.local.TopicCountRow
 import com.example.data.remote.QuizAttempt
 import com.example.ui.theme.VijetaSuccess
+import com.example.ui.viewmodel.PackSyncUiState
 import com.example.ui.viewmodel.PracticeAttemptFilter
 import com.example.ui.viewmodel.VijetaViewModel
 
@@ -64,7 +66,6 @@ import com.example.ui.viewmodel.VijetaViewModel
 fun PracticeScreen(
     viewModel: VijetaViewModel,
     initialSubjectId: String? = null,
-    initialAiOnly: Boolean = false,
     initialTopicHi: String? = null,
     onStartFullMock: ((Int) -> Unit)? = null
 ) {
@@ -72,14 +73,14 @@ fun PracticeScreen(
         mutableStateOf(initialSubjectId ?: Taxonomy.SUBJECTS.first().id)
     }
     var selectedTopic by remember { mutableStateOf<TopicCountRow?>(null) }
-    var aiOnly by remember(initialAiOnly) { mutableStateOf(initialAiOnly) }
     var attemptFilter by remember { mutableStateOf(PracticeAttemptFilter.ALL) }
 
-    val topics by remember(selectedSubjectId, aiOnly) {
-        viewModel.observeMcqTopics(selectedSubjectId, aiOnly = aiOnly)
+    val topics by remember(selectedSubjectId) {
+        viewModel.observeMcqTopics(selectedSubjectId)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val targetExamProfile by viewModel.targetExamProfile.collectAsStateWithLifecycle()
+    val packSyncState by viewModel.packSyncState.collectAsStateWithLifecycle()
 
     LaunchedEffect(initialTopicHi, topics) {
         if (!initialTopicHi.isNullOrBlank()) {
@@ -112,15 +113,13 @@ fun PracticeScreen(
             TopicSetsScreen(
                 subjectId = selectedSubjectId,
                 topic = selectedTopic!!,
-                aiOnly = aiOnly,
                 completedAttempts = completedAttempts,
                 onBack = { selectedTopic = null },
                 onStartSet = { setIdx ->
                     viewModel.startTopicSetQuiz(
                         subjectId = selectedSubjectId,
                         topicHi = selectedTopic!!.topicHi,
-                        setIndex = setIdx,
-                        aiOnly = aiOnly
+                        setIndex = setIdx
                     )
                 }
             )
@@ -153,7 +152,7 @@ fun PracticeScreen(
                     }
                 }
 
-                // 2. Single Compact Filter Row: सभी / AI नए प्रश्न / अप्रयासित / प्रयासित
+                // 2. Single Compact Filter Row: सभी / अप्रयासित / प्रयासित
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -163,22 +162,10 @@ fun PracticeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilterChip(
-                        selected = !aiOnly && attemptFilter == PracticeAttemptFilter.ALL,
-                        onClick = {
-                            aiOnly = false
-                            attemptFilter = PracticeAttemptFilter.ALL
-                        },
+                        selected = attemptFilter == PracticeAttemptFilter.ALL,
+                        onClick = { attemptFilter = PracticeAttemptFilter.ALL },
                         label = { Text("सभी", maxLines = 1, softWrap = false) },
                         modifier = Modifier.testTag("practice_filter_all_source")
-                    )
-                    FilterChip(
-                        selected = aiOnly,
-                        onClick = { aiOnly = !aiOnly },
-                        leadingIcon = {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("AI नए प्रश्न", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.testTag("practice_filter_ai_new")
                     )
                     FilterChip(
                         selected = attemptFilter == PracticeAttemptFilter.UNATTEMPTED,
@@ -214,7 +201,7 @@ fun PracticeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { viewModel.startAllTopicsMixQuiz(selectedSubjectId, aiOnly = aiOnly) },
+                        onClick = { viewModel.startAllTopicsMixQuiz(selectedSubjectId) },
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                         modifier = Modifier
@@ -256,19 +243,33 @@ fun PracticeScreen(
                             .fillMaxSize()
                             .padding(32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
                     ) {
                         Text(
-                            text = if (aiOnly) {
-                                "इस विषय में अभी कोई AI नए प्रश्न उपलब्ध नहीं हैं।"
-                            } else if (attemptFilter != PracticeAttemptFilter.ALL) {
-                                "इस फ़िल्टर (${attemptFilter.labelHi}) में कोई टॉपिक नहीं मिला।"
-                            } else {
-                                "इस विषय में अभी अभ्यास टॉपिक लोड हो रहे हैं।"
+                            text = when {
+                                attemptFilter != PracticeAttemptFilter.ALL ->
+                                    "इस फ़िल्टर (${attemptFilter.labelHi}) में कोई टॉपिक नहीं मिला।"
+                                packSyncState is PackSyncUiState.Syncing ->
+                                    "इस विषय के अभ्यास टॉपिक डाउनलोड हो रहे हैं..."
+                                packSyncState is PackSyncUiState.Error ->
+                                    (packSyncState as PackSyncUiState.Error).message
+                                else ->
+                                    "इस विषय के अभ्यास सेट सिंक करने के लिए नीचे बटन दबाएं।"
                             },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
+                        if (topics.isEmpty() && packSyncState !is PackSyncUiState.Syncing) {
+                            OutlinedButton(
+                                onClick = { viewModel.retryPackSync() },
+                                modifier = Modifier.testTag("practice_retry_sync_button")
+                            ) {
+                                Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("पैक डाउनलोड / पुनः प्रयास")
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -362,7 +363,6 @@ fun PracticeScreen(
                         TopicSetsScreen(
                             subjectId = selectedSubjectId,
                             topic = activeDetailTopic,
-                            aiOnly = aiOnly,
                             completedAttempts = completedAttempts,
                             showBackButton = false,
                             onBack = { selectedTopic = null },
@@ -370,8 +370,7 @@ fun PracticeScreen(
                                 viewModel.startTopicSetQuiz(
                                     subjectId = selectedSubjectId,
                                     topicHi = activeDetailTopic.topicHi,
-                                    setIndex = setIdx,
-                                    aiOnly = aiOnly
+                                    setIndex = setIdx
                                 )
                             }
                         )
@@ -399,7 +398,6 @@ private fun Taxonomy.getSubjectShortOrTitle(id: String): String = getSubject(id)
 internal fun TopicSetsScreen(
     subjectId: String,
     topic: TopicCountRow,
-    aiOnly: Boolean,
     completedAttempts: List<QuizAttempt>,
     onBack: () -> Unit,
     onStartSet: (Int) -> Unit,
@@ -408,7 +406,7 @@ internal fun TopicSetsScreen(
     val setSize = 25
     val totalSets = ((topic.totalCount + setSize - 1) / setSize).coerceAtLeast(1)
     var setAttemptFilter by remember { mutableStateOf(PracticeAttemptFilter.ALL) }
-    val targetMode = if (aiOnly) "AI_NEW" else "SET"
+    val targetMode = "SET"
 
     val filteredSetIndices = remember(totalSets, completedAttempts, setAttemptFilter, subjectId, topic.topicHi, targetMode) {
         (0 until totalSets).filter { setIndex ->
