@@ -3,8 +3,10 @@ package com.example
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -27,9 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,28 +74,31 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.core.ThemeMode
-import com.example.core.UserPreferences
+import com.example.core.AdsManager
 import com.example.core.ThemeMode
 import com.example.core.UserPreferences
 import com.example.core.configureAppCheck
 import com.example.core.ensureFirebaseInitialized
+import com.example.core.findActivity
 import com.example.data.ai.AiExamBrainRepository
+import com.example.data.local.ContentPackSyncRepository
 import com.example.data.local.ContentRepository
 import com.example.data.local.VijetaDatabase
 import com.example.data.remote.FirestoreRepository
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.signOut
+import com.example.ui.components.AdaptiveBannerAd
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.FlashcardScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NotesScreen
+import com.example.ui.screens.PostLoginOnboardingDialog
 import com.example.ui.screens.PracticeScreen
-import com.example.ui.screens.ProgressScreen
 import com.example.ui.screens.QuizAndResultHost
 import com.example.ui.screens.QuizIntroScreen
-import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SessionConflictDialog
+import com.example.ui.screens.SettingsSheetDialog
 import com.example.ui.theme.VijetaError
 import com.example.ui.theme.VijetaErrorContainer
 import com.example.ui.theme.VijetaTheme
@@ -101,11 +108,11 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 enum class MainTab(
@@ -116,30 +123,48 @@ enum class MainTab(
 ) {
     HOME("home", "होम", Icons.Filled.Home, Icons.Outlined.Home),
     PRACTICE("practice", "अभ्यास", Icons.Filled.Quiz, Icons.Outlined.Quiz),
-    PROGRESS("progress", "प्रगति", Icons.Filled.Style, Icons.Outlined.Style)
+    NOTES("notes", "नोट्स", Icons.Filled.MenuBook, Icons.Outlined.MenuBook),
+    CARDS("cards", "कार्ड्स", Icons.Filled.Style, Icons.Outlined.Style)
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         val appCtx = applicationContext
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            com.example.core.AdsManager.initialize(appCtx)
+        CoroutineScope(Dispatchers.IO).launch {
+            AdsManager.initialize(appCtx)
         }
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#1C1F24")),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#252930"))
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#111418")),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#1C1F24"))
         )
         setContent {
-            val prefs = remember { UserPreferences(applicationContext) }
-            val themeMode by prefs.themeMode.collectAsState(initial = ThemeMode.SYSTEM)
-            val isDark = when (themeMode) {
+            val prefs = remember { UserPreferences(appCtx) }
+            val themeMode by prefs.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+            val systemDark = isSystemInDarkTheme()
+            val isDarkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> systemDark
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
-                ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
-            VijetaTheme(darkTheme = isDark) {
+            LaunchedEffect(isDarkTheme) {
+                if (isDarkTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#111418")),
+                        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#1C1F24"))
+                    )
+                } else {
+                    val lightTop = android.graphics.Color.parseColor("#F8FAFC")
+                    val lightBottom = android.graphics.Color.parseColor("#FFFFFF")
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(lightTop, lightTop),
+                        navigationBarStyle = SystemBarStyle.light(lightBottom, lightBottom)
+                    )
+                }
+            }
+            VijetaTheme(darkTheme = isDarkTheme) {
                 VijetaRoot()
             }
         }
@@ -260,7 +285,9 @@ private fun AuthenticatedVijetaShell(
                     contentRepo = ContentRepository(appCtx, db),
                     firestoreRepo = FirestoreRepository(appCtx),
                     prefs = UserPreferences(appCtx),
-                    currentUserId = uid
+                    currentUserId = uid,
+                    packSyncRepo = ContentPackSyncRepository(appCtx, db),
+                    appContext = appCtx
                 )
             }
         }
@@ -281,15 +308,28 @@ private fun AuthenticatedVijetaShell(
     val activeQuiz by vijetaViewModel.activeQuiz.collectAsStateWithLifecycle()
     val toastMessage by vijetaViewModel.toastMessage.collectAsStateWithLifecycle()
     val errorBanner by vijetaViewModel.errorBanner.collectAsStateWithLifecycle()
+    val themeMode by vijetaViewModel.themeMode.collectAsStateWithLifecycle()
+    val targetExamProfile by vijetaViewModel.targetExamProfile.collectAsStateWithLifecycle()
+    val selectedExams by vijetaViewModel.selectedExams.collectAsStateWithLifecycle()
+    val dailyQuestionGoal by vijetaViewModel.dailyQuestionGoal.collectAsStateWithLifecycle()
+    val todaySolvedCount by vijetaViewModel.todaySolvedCount.collectAsStateWithLifecycle()
+    val positiveMarks by vijetaViewModel.positiveMarks.collectAsStateWithLifecycle()
+    val negativeMarks by vijetaViewModel.negativeMarks.collectAsStateWithLifecycle()
+    val onboardingCompleted by vijetaViewModel.onboardingCompleted.collectAsStateWithLifecycle()
+    val remindersEnabled by vijetaViewModel.remindersEnabled.collectAsStateWithLifecycle()
+    val packSyncState by vijetaViewModel.packSyncState.collectAsStateWithLifecycle()
+    val sessionConflictDetected by vijetaViewModel.sessionConflictDetected.collectAsStateWithLifecycle()
+    val completedQuizzesCount by vijetaViewModel.completedQuizzesCount.collectAsStateWithLifecycle()
+    val quizzesSinceInterstitial by vijetaViewModel.quizzesSinceInterstitial.collectAsStateWithLifecycle()
+    val lastInterstitialEpochMs by vijetaViewModel.lastInterstitialEpochMs.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showNotes by rememberSaveable { mutableStateOf(false) }
-    var showFlashcards by rememberSaveable { mutableStateOf(false) }
     var practiceInitialSubjectId by rememberSaveable { mutableStateOf<String?>(null) }
-    var practiceInitialAiOnly by rememberSaveable { mutableStateOf(false) }
     var practiceInitialTopicHi by rememberSaveable { mutableStateOf<String?>(null) }
+    var notesInitialSubjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var notesInitialTopicHi by rememberSaveable { mutableStateOf<String?>(null) }
     var showAdmin by rememberSaveable { mutableStateOf(false) }
+    var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -297,6 +337,22 @@ private fun AuthenticatedVijetaShell(
         toastMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             vijetaViewModel.clearToast()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        vijetaViewModel.postQuizCompletedQuestions.collect { questionCount ->
+            context.findActivity()?.let { activity ->
+                AdsManager.maybeShowPostQuizInterstitial(
+                    activity = activity,
+                    questionCount = questionCount,
+                    totalCompletedQuizzes = completedQuizzesCount,
+                    quizzesSinceLastInterstitial = quizzesSinceInterstitial,
+                    persistedLastShownMs = lastInterstitialEpochMs,
+                    isAdFree = false,
+                    onPersistLastShown = { ts -> vijetaViewModel.persistLastInterstitialTimestamp(ts) }
+                )
+            }
         }
     }
 
@@ -343,7 +399,7 @@ private fun AuthenticatedVijetaShell(
         return
     }
 
-    // Active Quiz or Result Full-Screen Overlay
+    // Active Quiz or Result Full-Screen Overlay (zero banner ads)
     if (activeQuiz != null) {
         Box(modifier = Modifier.fillMaxSize()) {
             QuizAndResultHost(
@@ -355,12 +411,17 @@ private fun AuthenticatedVijetaShell(
                 onSaveAndNext = { vijetaViewModel.saveAndNext() },
                 onSubmitQuiz = { vijetaViewModel.submitActiveQuiz() },
                 onToggleLanguage = { targetId -> vijetaViewModel.toggleQuizLanguage(targetId) },
-                onEnsureEnglish = { id -> vijetaViewModel.ensureQuestionEnglish(id) },
                 onReportQuestion = { mcq, reason, details ->
                     vijetaViewModel.reportQuestion(mcq, reason, details)
                 },
                 onToggleBookmark = { type, id, sid, topic, preview ->
                     vijetaViewModel.toggleBookmark(type, id, sid, topic, preview)
+                },
+                onOpenRelatedNotes = { sid, topic ->
+                    notesInitialSubjectId = sid
+                    notesInitialTopicHi = topic
+                    vijetaViewModel.closeQuizSession()
+                    selectedTab = MainTab.NOTES
                 },
                 onExit = { vijetaViewModel.closeQuizSession() }
             )
@@ -375,7 +436,7 @@ private fun AuthenticatedVijetaShell(
         return
     }
 
-    // Pre-Test Intro Screen Overlay
+    // Pre-Test Intro Screen Overlay (zero banner ads)
     if (quizIntro != null) {
         Box(modifier = Modifier.fillMaxSize()) {
             QuizIntroScreen(
@@ -394,6 +455,12 @@ private fun AuthenticatedVijetaShell(
         return
     }
 
+    val showHomeOrPracticeBanner = selectedTab == MainTab.HOME || selectedTab == MainTab.PRACTICE
+
+    BackHandler(enabled = selectedTab != MainTab.HOME) {
+        selectedTab = MainTab.HOME
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 600.dp
 
@@ -403,7 +470,9 @@ private fun AuthenticatedVijetaShell(
             bottomBar = {
                 if (!isWideScreen) {
                     Column {
-                        com.example.ui.components.AdaptiveBannerAd(isAdFree = userProfile?.email?.contains("vip") == false && false)
+                        if (showHomeOrPracticeBanner) {
+                            AdaptiveBannerAd(isAdFree = false)
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -418,8 +487,10 @@ private fun AuthenticatedVijetaShell(
                                         selected = selected,
                                         onClick = {
                                             if (tab == MainTab.PRACTICE && selectedTab != MainTab.PRACTICE) {
-                                                practiceInitialAiOnly = false
                                                 practiceInitialTopicHi = null
+                                            }
+                                            if (tab == MainTab.NOTES && selectedTab != MainTab.NOTES) {
+                                                notesInitialTopicHi = null
                                             }
                                             selectedTab = tab
                                         },
@@ -429,7 +500,7 @@ private fun AuthenticatedVijetaShell(
                                                 contentDescription = tab.labelHi
                                             )
                                         },
-                                        label = { Text(tab.labelHi) },
+                                        label = { Text(tab.labelHi, maxLines = 1) },
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = MaterialTheme.colorScheme.primary,
                                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -462,8 +533,10 @@ private fun AuthenticatedVijetaShell(
                                 selected = selected,
                                 onClick = {
                                     if (tab == MainTab.PRACTICE && selectedTab != MainTab.PRACTICE) {
-                                        practiceInitialAiOnly = false
                                         practiceInitialTopicHi = null
+                                    }
+                                    if (tab == MainTab.NOTES && selectedTab != MainTab.NOTES) {
+                                        notesInitialTopicHi = null
                                     }
                                     selectedTab = tab
                                 },
@@ -596,34 +669,36 @@ private fun AuthenticatedVijetaShell(
                                 subjectAnalytics = subjectAnalytics,
                                 topicAnalytics = topicAnalytics,
                                 revisionProgress = revisionProgress,
+                                todaySolvedCount = todaySolvedCount,
+                                dailyQuestionGoal = dailyQuestionGoal,
+                                positiveMarks = positiveMarks,
+                                negativeMarks = negativeMarks,
+                                packSyncState = packSyncState,
+                                onRetryPackSync = { vijetaViewModel.retryPackSync() },
                                 onResumeAttempt = { attempt -> vijetaViewModel.resumeLastQuiz(attempt) },
                                 onStartMistakeRevision = { filter -> vijetaViewModel.startMistakeRevisionQuiz(filter) },
                                 onSubjectClick = { subjectId ->
                                     practiceInitialSubjectId = subjectId
-                                    practiceInitialAiOnly = false
                                     practiceInitialTopicHi = null
                                     selectedTab = MainTab.PRACTICE
                                 },
-                                onQuickActionPyq = {
+                                onQuickActionDaily = {
                                     practiceInitialSubjectId = "itihas"
-                                    practiceInitialAiOnly = false
                                     practiceInitialTopicHi = null
                                     selectedTab = MainTab.PRACTICE
                                 },
-                                onQuickActionAiNew = {
-                                    practiceInitialSubjectId = "itihas"
-                                    practiceInitialAiOnly = true
-                                    practiceInitialTopicHi = null
-                                    selectedTab = MainTab.PRACTICE
+                                onQuickActionNotes = {
+                                    notesInitialSubjectId = "itihas"
+                                    notesInitialTopicHi = null
+                                    selectedTab = MainTab.NOTES
                                 },
                                 onQuickActionFlashcards = {
-                                    showFlashcards = true
+                                    selectedTab = MainTab.CARDS
                                 },
                                 onSearchTopics = { q -> vijetaViewModel.searchPracticeTopics(q) },
                                 onSearchMcqs = { q -> vijetaViewModel.searchPracticeMcqs(q) },
                                 onOpenTopicFromSearch = { sid, topicHi ->
                                     practiceInitialSubjectId = sid
-                                    practiceInitialAiOnly = false
                                     practiceInitialTopicHi = topicHi
                                     selectedTab = MainTab.PRACTICE
                                 },
@@ -632,26 +707,90 @@ private fun AuthenticatedVijetaShell(
                                 },
                                 onOpenAttemptResult = { attempt -> vijetaViewModel.openCompletedResult(attempt) },
                                 onOpenAdmin = { showAdmin = true },
-                                onSignOut = onSignOutRequested
+                                onOpenSettings = { showSettingsDialog = true },
+                                onSignOut = onSignOutRequested,
+                                targetExamProfile = targetExamProfile,
+                                onStartFullMock = { qCount -> vijetaViewModel.startWeightedFullMockQuiz(qCount) }
                             )
                             MainTab.PRACTICE -> PracticeScreen(
                                 viewModel = vijetaViewModel,
                                 initialSubjectId = practiceInitialSubjectId,
-                                initialAiOnly = practiceInitialAiOnly,
-                                initialTopicHi = practiceInitialTopicHi
+                                initialTopicHi = practiceInitialTopicHi,
+                                onStartFullMock = { qCount -> vijetaViewModel.startWeightedFullMockQuiz(qCount) }
                             )
-                            MainTab.PROGRESS -> ProgressScreen(
-                                totalSolved = homeState.totalSolved,
-                                totalCorrect = homeState.totalCorrect,
-                                completedAttempts = homeState.completedAttempts
+                            MainTab.NOTES -> NotesScreen(
+                                viewModel = vijetaViewModel,
+                                initialSubjectId = notesInitialSubjectId,
+                                initialTopicHi = notesInitialTopicHi,
+                                onPracticeSubjectTopic = { sid, topic ->
+                                    practiceInitialSubjectId = sid
+                                    practiceInitialTopicHi = topic
+                                    selectedTab = MainTab.PRACTICE
+                                },
+                                onOpenFlashcards = {
+                                    selectedTab = MainTab.CARDS
+                                }
                             )
+                            MainTab.CARDS -> FlashcardScreen(viewModel = vijetaViewModel)
                         }
                     }
-                    if (showFlashcards) {
-                        FlashcardScreen(viewModel = vijetaViewModel)
+
+                    if (isWideScreen && showHomeOrPracticeBanner) {
+                        AdaptiveBannerAd(isAdFree = false)
                     }
                 }
             }
         }
+    }
+
+    if (!isOfflineDemo && !onboardingCompleted) {
+        PostLoginOnboardingDialog(
+            initialExams = selectedExams,
+            initialGoal = dailyQuestionGoal,
+            initialProfile = targetExamProfile,
+            onComplete = { exams, goal, profile ->
+                vijetaViewModel.setTargetExamProfile(profile)
+                vijetaViewModel.completeOnboarding(exams, goal)
+            },
+            onSkip = {
+                vijetaViewModel.completeOnboarding(selectedExams, dailyQuestionGoal)
+            }
+        )
+    }
+
+    if (sessionConflictDetected) {
+        SessionConflictDialog(
+            onClaimDevice = { vijetaViewModel.claimCurrentDeviceSession() },
+            onSignOut = onSignOutRequested
+        )
+    }
+
+    if (showSettingsDialog) {
+        SettingsSheetDialog(
+            themeMode = themeMode,
+            targetExamProfile = targetExamProfile,
+            selectedExams = selectedExams,
+            dailyQuestionGoal = dailyQuestionGoal,
+            positiveMarks = positiveMarks,
+            negativeMarks = negativeMarks,
+            remindersEnabled = remindersEnabled,
+            onSelectThemeMode = { vijetaViewModel.setThemeMode(it) },
+            onSelectTargetExam = { vijetaViewModel.setTargetExamProfile(it) },
+            onUpdateSelectedExams = { vijetaViewModel.setSelectedExams(it) },
+            onSelectDailyGoal = { vijetaViewModel.setDailyQuestionGoal(it) },
+            onSetMarkingScheme = { pos, neg -> vijetaViewModel.setMarkingScheme(pos, neg) },
+            onToggleReminders = { vijetaViewModel.setRemindersEnabled(it) },
+            onSignOut = {
+                showSettingsDialog = false
+                onSignOutRequested()
+            },
+            onDeleteAccount = {
+                showSettingsDialog = false
+                vijetaViewModel.deleteUserAccount {
+                    onSignOutRequested()
+                }
+            },
+            onDismiss = { showSettingsDialog = false }
+        )
     }
 }

@@ -39,11 +39,11 @@ data class QuizAttemptEntity(
     val remainingSeconds: Long = 1500L,
     val durationSeconds: Long = 1500L,
     val status: String = "IN_PROGRESS",
-    val score: Double = 0.0,
-    val positiveMarks: Double = 0.0,
-    val negativeDeduction: Double = 0.0,
+    val score: Long = 0L,
+    val netScore: Double = 0.0,
     val maxScore: Double = 0.0,
-    val markingScheme: String = "RPSC_2_NEG_2_3",
+    val positiveMarks: Double = 2.0,
+    val negativeMarks: Double = 2.0 / 3.0,
     val correctCount: Long = 0L,
     val incorrectCount: Long = 0L,
     val skippedCount: Long = 0L,
@@ -53,33 +53,38 @@ data class QuizAttemptEntity(
     val completedAtMs: Long? = null,
     val syncStatus: String = SyncStatus.PENDING
 ) {
-    fun toDomain(): QuizAttempt = QuizAttempt(
-        id = id,
-        userId = userId,
-        subjectId = subjectId,
-        topicHi = topicHi,
-        setIndex = setIndex,
-        mode = mode,
-        questionIds = decodeStringList(questionIdsJson),
-        answers = decodeAnswersMap(answersJson),
-        markedIds = decodeStringList(markedIdsJson),
-        currentIndex = currentIndex,
-        remainingSeconds = remainingSeconds,
-        durationSeconds = durationSeconds,
-        status = status,
-        score = score,
-        positiveMarks = positiveMarks,
-        negativeDeduction = negativeDeduction,
-        maxScore = maxScore,
-        markingScheme = markingScheme,
-        correctCount = correctCount,
-        incorrectCount = incorrectCount,
-        skippedCount = skippedCount,
-        timeConsumedSeconds = timeConsumedSeconds,
-        createdAt = Timestamp(Date(createdAtMs)),
-        updatedAt = Timestamp(Date(updatedAtMs)),
-        completedAt = completedAtMs?.let { Timestamp(Date(it)) }
-    )
+    fun toDomain(): QuizAttempt {
+        val qIds = decodeStringList(questionIdsJson)
+        val resolvedMax = if (maxScore > 0.0) maxScore else qIds.size * positiveMarks
+        val resolvedNet = if (netScore != 0.0 || score == 0L) netScore else score / 100.0
+        return QuizAttempt(
+            id = id,
+            userId = userId,
+            subjectId = subjectId,
+            topicHi = topicHi,
+            setIndex = setIndex,
+            mode = mode,
+            questionIds = qIds,
+            answers = decodeAnswersMap(answersJson),
+            markedIds = decodeStringList(markedIdsJson),
+            currentIndex = currentIndex,
+            remainingSeconds = remainingSeconds,
+            durationSeconds = durationSeconds,
+            status = status,
+            score = score,
+            netScore = resolvedNet,
+            maxScore = resolvedMax,
+            positiveMarks = positiveMarks,
+            negativeMarks = negativeMarks,
+            correctCount = correctCount,
+            incorrectCount = incorrectCount,
+            skippedCount = skippedCount,
+            timeConsumedSeconds = timeConsumedSeconds,
+            createdAt = Timestamp(Date(createdAtMs)),
+            updatedAt = Timestamp(Date(updatedAtMs)),
+            completedAt = completedAtMs?.let { Timestamp(Date(it)) }
+        )
+    }
 }
 
 @Entity(
@@ -137,7 +142,8 @@ data class BookmarkEntity(
     val titlePreview: String,
     val createdAtMs: Long = System.currentTimeMillis(),
     val isDeleted: Boolean = false,
-    val syncStatus: String = SyncStatus.PENDING
+    val syncStatus: String = SyncStatus.PENDING,
+    val folderName: String = "रिवीजन"
 ) {
     fun toDomain(): BookmarkRecord = BookmarkRecord(
         id = remoteDocId,
@@ -147,6 +153,7 @@ data class BookmarkEntity(
         subjectId = subjectId,
         topicHi = topicHi,
         titlePreview = titlePreview,
+        folderName = folderName,
         createdAt = Timestamp(Date(createdAtMs))
     )
 }
@@ -206,10 +213,10 @@ fun QuizAttempt.toEntity(userIdOverride: String = userId, syncStatus: String = S
         durationSeconds = durationSeconds,
         status = status,
         score = score,
+        netScore = if (netScore != 0.0 || score == 0L) netScore else score / 100.0,
+        maxScore = if (maxScore > 0.0) maxScore else questionIds.size * positiveMarks,
         positiveMarks = positiveMarks,
-        negativeDeduction = negativeDeduction,
-        maxScore = maxScore,
-        markingScheme = markingScheme,
+        negativeMarks = negativeMarks,
         correctCount = correctCount,
         incorrectCount = incorrectCount,
         skippedCount = skippedCount,
@@ -260,7 +267,8 @@ fun BookmarkRecord.toEntity(
         titlePreview = titlePreview,
         createdAtMs = createdAt?.toDate()?.time ?: now,
         isDeleted = isDeleted,
-        syncStatus = syncStatus
+        syncStatus = syncStatus,
+        folderName = folderName.ifBlank { "रिवीजन" }
     )
 }
 

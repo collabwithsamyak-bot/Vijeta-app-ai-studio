@@ -23,19 +23,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.HistoryEdu
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.TrendingUp
@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.core.TargetExamProfile
 import com.example.core.Taxonomy
 import com.example.data.local.McqEntity
 import com.example.data.local.SubjectInventory
@@ -83,6 +84,7 @@ import com.example.data.remote.UserProfile
 import com.example.ui.theme.VijetaSuccess
 import com.example.ui.theme.VijetaTertiary
 import com.example.ui.viewmodel.MistakeFilter
+import com.example.ui.viewmodel.PackSyncUiState
 import com.example.ui.viewmodel.RevisionProgress
 import com.example.ui.viewmodel.SubjectAnalytics
 import com.example.ui.viewmodel.TopicAnalytics
@@ -99,11 +101,17 @@ fun HomeScreen(
     subjectAnalytics: List<SubjectAnalytics>,
     topicAnalytics: List<TopicAnalytics>,
     revisionProgress: RevisionProgress = RevisionProgress(),
+    todaySolvedCount: Int = 0,
+    dailyQuestionGoal: Int = 25,
+    positiveMarks: Double = 2.0,
+    negativeMarks: Double = 2.0 / 3.0,
+    packSyncState: PackSyncUiState = PackSyncUiState.Idle,
+    onRetryPackSync: () -> Unit = {},
     onResumeAttempt: (QuizAttempt) -> Unit,
     onStartMistakeRevision: (MistakeFilter) -> Unit,
     onSubjectClick: (String) -> Unit,
-    onQuickActionPyq: () -> Unit = { onSubjectClick(Taxonomy.SUBJECTS.first().id) },
-    onQuickActionAiNew: () -> Unit = { onSubjectClick(Taxonomy.SUBJECTS.first().id) },
+    onQuickActionDaily: () -> Unit = { onSubjectClick(Taxonomy.SUBJECTS.first().id) },
+    onQuickActionNotes: () -> Unit = {},
     onQuickActionFlashcards: () -> Unit = {},
     onSearchTopics: suspend (String) -> List<TopicSearchRow> = { emptyList() },
     onSearchMcqs: suspend (String) -> List<McqEntity> = { emptyList() },
@@ -111,7 +119,10 @@ fun HomeScreen(
     onPracticeMcqFromSearch: (McqEntity) -> Unit = {},
     onOpenAttemptResult: (QuizAttempt) -> Unit,
     onOpenAdmin: () -> Unit,
-    onSignOut: () -> Unit
+    onOpenSettings: () -> Unit = {},
+    onSignOut: () -> Unit,
+    targetExamProfile: TargetExamProfile = TargetExamProfile.BALANCED_RAS_RSSB,
+    onStartFullMock: (Int) -> Unit = {}
 ) {
     var selectedMistakeFilter by remember { mutableStateOf(MistakeFilter.ALL) }
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -123,6 +134,9 @@ fun HomeScreen(
     val accuracyPct = if (totalSolved > 0) (totalCorrect * 100) / totalSolved else 0
     val pendingMistakeCount = mistakes.count { it.status == "WRONG" }
     val subjectAnalyticsMap = remember(subjectAnalytics) { subjectAnalytics.associateBy { it.subjectId } }
+    val hasAnyLocalContent = remember(subjectInventories) {
+        subjectInventories.any { it.mcqsCount > 0 || it.notesCount > 0 || it.flashcardsCount > 0 }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("home_lazy_column"),
@@ -243,11 +257,76 @@ fun HomeScreen(
                             )
                         }
                     }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenSettings)
+                            .testTag("open_settings_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "सेटिंग्स",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 2. Compact Single-Line User Stats Card
+        // 1b. Thin-APK Pack Sync / Offline Banner (only when syncing, errored, or local bank empty)
+        if (packSyncState is PackSyncUiState.Syncing || packSyncState is PackSyncUiState.Error || !hasAnyLocalContent) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (packSyncState is PackSyncUiState.Error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (packSyncState is PackSyncUiState.Error) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("home_pack_sync_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudSync,
+                            contentDescription = null,
+                            tint = if (packSyncState is PackSyncUiState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = when (packSyncState) {
+                                is PackSyncUiState.Syncing -> "अध्ययन पैक सिंक हो रहे हैं..."
+                                is PackSyncUiState.Error -> packSyncState.message
+                                else -> "नवीनतम अभ्यास प्रश्न व नोट्स डाउनलोड करने के लिए सिंक करें।"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (packSyncState !is PackSyncUiState.Syncing) {
+                            TextButton(
+                                onClick = onRetryPackSync,
+                                modifier = Modifier.testTag("retry_pack_sync_button")
+                            ) {
+                                Text("सिंक करें")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Compact Single-Line User Stats Card + Daily Goal Progress
         item {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -255,41 +334,76 @@ fun HomeScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    CompactStatBlock(
-                        label = "हल किए प्रश्न",
-                        value = totalSolved.toString(),
-                        modifier = Modifier.weight(1f)
-                    )
-                    CompactStatBlock(
-                        label = "सटीकता",
-                        value = "$accuracyPct%",
-                        valueColor = if (accuracyPct >= 70) VijetaSuccess else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(0.9f)
-                    )
-                    CompactStatBlock(
-                        label = "सुधारे गए",
-                        value = "${revisionProgress.mistakeCorrectedCount}/${revisionProgress.totalMistakesTracked}",
-                        modifier = Modifier.weight(0.9f)
-                    )
-                    TextButton(
-                        onClick = { showAnalyticsDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("open_analytics_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Analytics,
-                            contentDescription = "विश्लेषण",
-                            modifier = Modifier.size(18.dp)
+                        CompactStatBlock(
+                            label = "हल किए प्रश्न",
+                            value = totalSolved.toString(),
+                            modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text("विश्लेषण", maxLines = 1, softWrap = false)
+                        CompactStatBlock(
+                            label = "सटीकता",
+                            value = "$accuracyPct%",
+                            valueColor = if (accuracyPct >= 70) VijetaSuccess else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(0.9f)
+                        )
+                        CompactStatBlock(
+                            label = "सुधारे गए",
+                            value = "${revisionProgress.mistakeCorrectedCount}/${revisionProgress.totalMistakesTracked}",
+                            modifier = Modifier.weight(0.9f)
+                        )
+                        TextButton(
+                            onClick = { showAnalyticsDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("open_analytics_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Analytics,
+                                contentDescription = "विश्लेषण",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("विश्लेषण", maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                    val safeGoal = dailyQuestionGoal.coerceAtLeast(1)
+                    val goalFraction = (todaySolvedCount.toFloat() / safeGoal.toFloat()).coerceIn(0f, 1f)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "आज का लक्ष्य",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "$todaySolvedCount / $safeGoal प्रश्न",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (todaySolvedCount >= safeGoal) VijetaSuccess else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { goalFraction },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                            color = if (todaySolvedCount >= safeGoal) VijetaSuccess else MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainer
+                        )
                     }
                 }
             }
@@ -302,19 +416,27 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 QuickActionCircle(
-                    label = "दैनिक क्विज़",
-                    icon = Icons.Filled.Quiz,
+                    label = "दैनिक अभ्यास",
+                    icon = Icons.Filled.PlayArrow,
                     tint = MaterialTheme.colorScheme.primary,
-                    tag = "quick_action_daily_quiz",
-                    onClick = onQuickActionAiNew,
+                    tag = "quick_action_daily",
+                    onClick = onQuickActionDaily,
                     modifier = Modifier.weight(1f)
                 )
                 QuickActionCircle(
-                    label = "टॉपिक अभ्यास",
-                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    label = "गलत दोहराएं",
+                    icon = Icons.Filled.Refresh,
+                    tint = VijetaTertiary,
+                    tag = "quick_action_mistakes",
+                    onClick = { onStartMistakeRevision(selectedMistakeFilter) },
+                    modifier = Modifier.weight(1f)
+                )
+                QuickActionCircle(
+                    label = "नोट्स",
+                    icon = Icons.Filled.MenuBook,
                     tint = MaterialTheme.colorScheme.secondary,
-                    tag = "quick_action_topic_practice",
-                    onClick = onQuickActionPyq,
+                    tag = "quick_action_notes",
+                    onClick = onQuickActionNotes,
                     modifier = Modifier.weight(1f)
                 )
                 QuickActionCircle(
@@ -323,14 +445,6 @@ fun HomeScreen(
                     tint = VijetaSuccess,
                     tag = "quick_action_flashcards",
                     onClick = onQuickActionFlashcards,
-                    modifier = Modifier.weight(1f)
-                )
-                QuickActionCircle(
-                    label = "गलती पुस्तिका",
-                    icon = Icons.Filled.Refresh,
-                    tint = VijetaTertiary,
-                    tag = "quick_action_mistakes",
-                    onClick = { onStartMistakeRevision(selectedMistakeFilter) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -385,6 +499,76 @@ fun HomeScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("जारी रखें", maxLines = 1, softWrap = false)
                         }
+                    }
+                }
+            }
+        }
+
+        // 4b. Weighted Full Mock Test Launcher
+        item {
+            var mockQCount by remember(targetExamProfile.defaultMockQuestions) {
+                mutableStateOf(targetExamProfile.defaultMockQuestions)
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("full_mock_launcher_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "पूर्ण मॉडल टेस्ट (${targetExamProfile.shortBadgeHi})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val posStr = Taxonomy.formatMarksValue(positiveMarks)
+                            val negStr = Taxonomy.formatMarksValue(negativeMarks)
+                            Text(
+                                text = "सभी 6 विषयों का आधिकारिक भारांकित पैटर्न • +$posStr / -$negStr अंकन",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(50, 100, 150).forEach { count ->
+                            FilterChip(
+                                selected = mockQCount == count,
+                                onClick = { mockQCount = count },
+                                label = { Text("$count प्रश्न", maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("full_mock_count_$count")
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { onStartFullMock(mockQCount) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("start_full_mock_button")
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("पूर्ण मॉक शुरू करें ($mockQCount प्रश्न)", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

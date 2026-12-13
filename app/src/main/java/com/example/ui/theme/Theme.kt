@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -42,34 +41,34 @@ private val VijetaDarkColorScheme = darkColorScheme(
 )
 
 private val VijetaLightColorScheme = lightColorScheme(
-    primary = Color(0xFF1D4ED8),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = Color(0xFF0F766E),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCCFBF1),
-    onSecondaryContainer = Color(0xFF134E4A),
-    tertiary = Color(0xFFB45309),
-    onTertiary = Color.White,
+    primary = Color(0xFF0284C7),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE0F2FE),
+    onPrimaryContainer = Color(0xFF0369A1),
+    secondary = Color(0xFF0EA5E9),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF1F5F9),
+    onSecondaryContainer = Color(0xFF1E293B),
+    tertiary = VijetaTertiary,
+    onTertiary = VijetaOnTertiary,
     tertiaryContainer = Color(0xFFFEF3C7),
-    onTertiaryContainer = Color(0xFF78350F),
+    onTertiaryContainer = Color(0xFF92400E),
     background = Color(0xFFF8FAFC),
     onBackground = Color(0xFF0F172A),
-    surface = Color.White,
+    surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF0F172A),
     surfaceVariant = Color(0xFFF1F5F9),
     onSurfaceVariant = Color(0xFF475569),
-    surfaceContainerLowest = Color.White,
+    surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFF8FAFC),
     surfaceContainer = Color(0xFFF1F5F9),
     surfaceContainerHigh = Color(0xFFE2E8F0),
     outline = Color(0xFFCBD5E1),
     outlineVariant = Color(0xFFE2E8F0),
-    error = Color(0xFFDC2626),
-    onError = Color.White,
+    error = VijetaError,
+    onError = VijetaOnPrimary,
     errorContainer = Color(0xFFFEE2E2),
-    onErrorContainer = Color(0xFF7F1D1D)
+    onErrorContainer = Color(0xFF991B1B)
 )
 
 private val VijetaShapes = Shapes(
@@ -82,7 +81,7 @@ private val VijetaShapes = Shapes(
 
 @Composable
 fun VijetaTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
