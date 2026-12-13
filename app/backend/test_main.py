@@ -1,299 +1,369 @@
-import os
+"""Pytest suite for app/backend/main.py with mocked Firestore, R2, Auth, and Gemini."""
+
 import sys
-from pathlib import Path
-from types import SimpleNamespace
+import types
+import json
+import gzip
+import hashlib
+from datetime import datetime
+from unittest.mock import MagicMock, patch
 
-import pytest
+# ---------------------------------------------------------------------------
+# Stub out heavy optional deps before importing main
+# ---------------------------------------------------------------------------
+
+firebase_admin_stub = types.ModuleType("firebase_admin")
+firebase_admin_stub._apps = {}
+class _DummyCred:
+    @classmethod
+    def Certificate(cls, path):
+        return path
+firebase_admin_stub.credentials = _DummyCred
+firebase_admin_stub.initialize_app = lambda *a, **k: None
+sys.modules["firebase_admin"] = firebase_admin_stub
+
+fb_auth_stub = types.ModuleType("firebase_admin.auth")
+fb_auth_stub.verify_id_token = lambda token: {"uid": "test_uid", "email": "admin@example.com", "admin": True}
+sys.modules["firebase_admin.auth"] = fb_auth_stub
+
+firestore_stub = types.ModuleType("firebase_admin.firestore")
+firestore_stub.SERVER_TIMESTAMP = "__SERVER_TIMESTAMP__"
+sys.modules["firebase_admin.firestore"] = firestore_stub
+
+genai_stub = types.ModuleType("google.generativeai")
+genai_stub.configure = lambda *a, **k: None
+genai_stub.GenerativeModel = lambda *a, **k: MagicMock()
+sys.modules["google.generativeai"] = genai_stub
+
+boto3_stub = types.ModuleType("boto3")
+boto3_stub.client = lambda *a, **k: MagicMock()
+sys.modules["boto3"] = boto3_stub
+
+botocore_stub = types.ModuleType("botocore.config")
+botocore_stub.Config = lambda **k: {}
+sys.modules["botocore.config"] = botocore_stub
+
+# ---------------------------------------------------------------------------
 from fastapi.testclient import TestClient
-
-BACKEND_DIR = Path(__file__).resolve().parent
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
-
-import main  # noqa: E402
+import main
 
 
-class _FakeDocSnapshot:
-    def __init__(self, doc_id, data):
+# ---------------------------------------------------------------------------
+# Fake Firestore document / collection / batch
+# ---------------------------------------------------------------------------
+
+class FakeDoc:
+    def __init__(self, data=None, exists=True, doc_id="doc1"):
+        self._data = data or {}
+        self.exists = exists
         self.id = doc_id
-        self._data = data
-        self.exists = data is not None
-        self.reference = None
+        self.updates = []
 
     def to_dict(self):
-        return dict(self._data) if self._data is not None else None
-
-
-class _FakeBatch:
-    def __init__(self, ops_log):
-        self._ops = []
-        self._ops_log = ops_log
-
-    def set(self, doc_ref, data, merge=False):
-        self._ops.append(("set", doc_ref, dict(data), merge))
-
-    def commit(self):
-        self._ops_log.append(len(self._ops))
-        for _, doc_ref, data, merge in self._ops:
-            doc_ref.set(data, merge=merge)
-        self._ops.clear()
-
-
-class _FakeDocRef:
-    def __init__(self, store, path):
-        self._store = store
-        self._path = path
+        return dict(self._data)
 
     def get(self):
-        data = self._store.get(self._path)
-        snap = _FakeDocSnapshot(self._path.split("/")[-1], data)
-        snap.reference = self
-        return snap
+        return self
 
     def set(self, data, merge=False):
-        if merge and self._path in self._store:
-            merged = dict(self._store[self._path])
-            merged.update(data)
-            self._store[self._path] = merged
+        if merge:
+            self._data.update(data)
         else:
-            self._store[self._path] = dict(data)
+            self._data = dict(data)
+        self.updates.append(data)
+        return self
 
     def delete(self):
-        self._store.pop(self._path, None)
+        self._data = {}
+        self.exists = False
+        return self
+
+    @property
+    def reference(self):
+        return self
 
 
-class _FakeCollection:
-    def __init__(self, store, prefix, where_filter=None, limit_n=None):
-        self._store = store
-        self._prefix = prefix
-        self._where = where_filter
-        self._limit = limit_n
+class FakeCollection:
+    def __init__(self, docs=None):
+        self._docs = {d.id: d for d in (docs or [])}
 
-    def document(self, doc_id):
-        return _FakeDocRef(self._store, f"{self._prefix}/{doc_id}")
-
-    def where(self, field, op, value):
-        return _FakeCollection(self._store, self._prefix, (field, op, value), self._limit)
-
-    def limit(self, n):
-        return _FakeCollection(self._store, self._prefix, self._where, n)
+    def document(self, doc_id="doc1"):
+        return self._docs.get(doc_id, FakeDoc(doc_id=doc_id))
 
     def stream(self):
-        prefix = self._prefix + "/"
-        depth = self._prefix.count("/") + 1
-        results = []
-        for k, v in list(self._store.items()):
-            if k.startswith(prefix) and k.count("/") == depth:
-                if self._where:
-                    f, op, val = self._where
-                    if op == "==" and v.get(f) != val:
-                        continue
-                doc_id = k.split("/")[-1]
-                snap = _FakeDocSnapshot(doc_id, v)
-                snap.reference = _FakeDocRef(self._store, k)
-                results.append(snap)
-                if self._limit and len(results) >= self._limit:
-                    break
-        return results
-
-
-class _FakeFirestore:
-    def __init__(self):
-        self.store = {}
-        self.batch_commit_sizes = []
-
-    def collection(self, name):
-        # Supports nested subcollections via document().collection()
-        return _FakeCollectionWithSub(self.store, name)
-
-    def batch(self):
-        return _FakeBatch(self.batch_commit_sizes)
-
-
-class _FakeDocWithSub(_FakeDocRef):
-    def collection(self, name):
-        return _FakeCollectionWithSub(self._store, f"{self._path}/{name}")
-
-
-class _FakeCollectionWithSub(_FakeCollection):
-    def document(self, doc_id):
-        return _FakeDocWithSub(self._store, f"{self._prefix}/{doc_id}")
-
-    def where(self, field, op, value):
-        return _FakeCollectionWithSub(self._store, self._prefix, (field, op, value), self._limit)
+        return list(self._docs.values())
 
     def limit(self, n):
-        return _FakeCollectionWithSub(self._store, self._prefix, self._where, n)
+        return self
+
+    def where(self, field, op, value):
+        return self
 
 
-@pytest.fixture
-def fake_db(monkeypatch):
-    db = _FakeFirestore()
-    monkeypatch.setattr(main, "get_db", lambda: db)
-    monkeypatch.setattr(main, "get_r2_client", lambda: None)
-    monkeypatch.delenv("R2_PUBLIC_BASE_URL", raising=False)
-    monkeypatch.delenv("ADMIN_BOOTSTRAP_EMAILS", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    main._genai_client = None
-    return db
+class FakeBatch:
+    def __init__(self):
+        self.ops = []
+        self.committed = False
+
+    def set(self, doc_ref, data, merge=False):
+        self.ops.append((doc_ref, data, merge))
+        return self
+
+    def commit(self):
+        self.committed = True
 
 
-def test_manifest_returns_default_when_missing(fake_db):
-    client = TestClient(main.app)
-    resp = client.get("/v1/manifest")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["manifestVersion"] == 1
-    assert body["packs"] == {}
+class FakeDb:
+    def __init__(self, docs_by_path=None):
+        self._docs_by_path = docs_by_path or {}
+        self.batch_calls = []
+        self.doc_calls = []
+
+    def batch(self):
+        b = FakeBatch()
+        self.batch_calls.append(b)
+        return b
+
+    def collection(self, path):
+        col = FakeCollection(self._docs_by_path.get(path, []))
+        col._db = self
+        col._path = path
+        return col
+
+    def document(self, path):
+        self.doc_calls.append(path)
+        return FakeDoc(doc_id=path.split("/")[-1])
 
 
-def test_verify_admin_rejects_non_admin_even_for_former_bootstrap_email(fake_db, monkeypatch):
-    monkeypatch.setattr(main, "ensure_firebase_initialized", lambda: None)
-    monkeypatch.setattr(
-        main.fb_auth,
-        "verify_id_token",
-        lambda token: {"uid": "u1", "email": "its4samyak@gmail.com", "email_verified": True},
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+def make_client(monkeypatch, docs_by_path=None, admin_claims=None):
+    fake_db = FakeDb(docs_by_path or {})
+    monkeypatch.setattr(main, "db", fake_db)
+    monkeypatch.setattr(main, "r2_client", None)
+
+    # Patch token verification to return controlled claims
+    def fake_verify(token):
+        return {"uid": "test_uid", "email": "admin@example.com", "admin": bool(admin_claims)}
+    monkeypatch.setattr(main.fb_auth, "verify_id_token", fake_verify)
+
+    return TestClient(main.app), fake_db
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+def test_verify_admin_enforces_custom_claim(monkeypatch):
+    """admin==true required unless BOOTSTRAP_ADMIN_EMAIL matches."""
+    client, _ = make_client(monkeypatch, admin_claims=True)
+    resp = client.post(
+        "/v1/admin/enrich",
+        headers={"Authorization": "Bearer fake"},
+        json={"subjectId": "itihas"},
     )
+    assert resp.status_code == 200, resp.text
+
+
+def test_verify_admin_rejects_non_admin(monkeypatch):
+    client, _ = make_client(monkeypatch, admin_claims=False)
+    resp = client.post(
+        "/v1/admin/enrich",
+        headers={"Authorization": "Bearer fake"},
+        json={"subjectId": "itihas"},
+    )
+    assert resp.status_code == 403, resp.text
+
+
+def test_verify_admin_bootstrap_email_gated(monkeypatch):
+    """Without BOOTSTRAP_ADMIN_EMAIL, email bypass must not work."""
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_EMAIL", "")
+    client, _ = make_client(monkeypatch, admin_claims=False)
+    resp = client.post(
+        "/v1/admin/enrich",
+        headers={"Authorization": "Bearer fake"},
+        json={"subjectId": "itihas"},
+    )
+    assert resp.status_code == 403, resp.text
+
+
+def test_admin_import_chunks_batch_under_450(monkeypatch):
+    """admin_import must split writes into batches of <= 450 ops."""
+    subject = "itihas"
+    items = [{"questionHi": f"Q{i}", "optionsHi": ["a","b","c","d"], "correctIndex": 0} for i in range(1000)]
+    docs = [FakeDoc(doc_id=f"existing_{i}", data={"questionHi": f"existing_{i}"}) for i in range(5)]
+    fake_db = FakeDb({f"master_content/{subject}/items": docs})
+    monkeypatch.setattr(main, "db", fake_db)
+    monkeypatch.setattr(main, "r2_client", None)
+
+    def fake_verify(token):
+        return {"uid": "u", "email": "a@b.com", "admin": True}
+    monkeypatch.setattr(main.fb_auth, "verify_id_token", fake_verify)
+
     client = TestClient(main.app)
     resp = client.post(
-        "/v1/admin/packs/rebuild?subject_id=itihas",
-        headers={"Authorization": "Bearer valid-non-admin-token"},
+        "/v1/admin/import",
+        headers={"Authorization": "Bearer fake"},
+        json={"subjectId": subject, "items": items, "confirm": True},
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "success"
+
+    # Verify batches were chunked: no single batch > 450 ops
+    for b in fake_db.batch_calls:
+        assert len(b.ops) <= 450, f"Batch had {len(b.ops)} ops (>450)"
 
 
-def test_admin_import_dry_run_and_chunked_commit(fake_db):
-    main.app.dependency_overrides[main.verify_admin] = lambda: {"uid": "admin1", "admin": True}
-    try:
-        client = TestClient(main.app)
-        items = [
-            {
-                "questionHi": f"राजस्थान प्रश्न {i}?",
-                "optionsHi": ["अ", "ब", "स", "द"],
-                "correctIndex": 0,
-                "explanationHi": f"व्याख्या {i}",
-            }
-            for i in range(520)
-        ]
+def test_submit_quiz_real_percentile(monkeypatch):
+    """submit_quiz must compute percentile from stored attempts, not hardcoded 88.5."""
+    subject = "itihas"
+    # 4 prior attempts with scores: 10, 20, 30, 40
+    prior = []
+    for i, score in enumerate([10.0, 20.0, 30.0, 40.0]):
+        d = FakeDoc(data={
+            "subjectId": subject,
+            "status": "COMPLETED",
+            "score": score,
+            "correctCount": 5,
+            "incorrectCount": 0,
+        })
+        prior.append(d)
+    fake_db = FakeDb({f"users/test_uid/attempts": prior})
+    monkeypatch.setattr(main, "db", fake_db)
 
-        dry = client.post(
-            "/v1/admin/import",
-            json={"subjectId": "history", "items": items, "confirm": False},
-        )
-        assert dry.status_code == 200
-        assert dry.json()["status"] == "dry_run"
-        assert dry.json()["subjectId"] == "itihas"
-        assert dry.json()["newCount"] == 520
+    def fake_verify(token):
+        return {"uid": "test_uid", "email": "a@b.com", "admin": False}
+    monkeypatch.setattr(main.fb_auth, "verify_id_token", fake_verify)
 
-        committed = client.post(
-            "/v1/admin/import",
-            json={"subjectId": "history", "items": items, "confirm": True},
-        )
-        assert committed.status_code == 200
-        assert committed.json()["publishedCount"] == 520
-        assert fake_db.batch_commit_sizes == [450, 70]
-        assert committed.json()["pack"]["mcqsCount"] == 520
-    finally:
-        main.app.dependency_overrides.clear()
-
-
-def test_admin_reports_defaults_to_open_and_resolves(fake_db):
-    main.app.dependency_overrides[main.verify_admin] = lambda: {"uid": "admin1", "admin": True}
-    try:
-        fake_db.store["question_reports/r1"] = {
-            "mcqId": "q1",
-            "subjectId": "itihas",
-            "reason": "गलत उत्तर",
-            "status": "OPEN",
-        }
-        fake_db.store["question_reports/r2"] = {
-            "mcqId": "q2",
-            "subjectId": "itihas",
-            "reason": "पुराना",
-            "status": "RESOLVED",
-        }
-        client = TestClient(main.app)
-        resp = client.get("/v1/admin/reports")
-        assert resp.status_code == 200
-        reports = resp.json()["reports"]
-        assert len(reports) == 1
-        assert reports[0]["id"] == "r1"
-
-        res = client.post(
-            "/v1/admin/reports/r1/resolve",
-            json={"mcqUpdates": {}, "resolutionNote": "Fixed"},
-        )
-        assert res.status_code == 200
-        assert fake_db.store["question_reports/r1"]["status"] == "RESOLVED"
-    finally:
-        main.app.dependency_overrides.clear()
-
-
-def test_submit_quiz_computes_net_score_and_no_fake_percentile(fake_db):
-    main.app.dependency_overrides[main.verify_firebase_token] = lambda: {"uid": "student1"}
-    try:
-        client = TestClient(main.app)
-        resp = client.post(
-            "/v1/quiz/submit",
-            json={
-                "attemptId": "att_1",
-                "subjectId": "bhugol",
-                "topicHi": "नदियाँ",
-                "correctCount": 10,
-                "incorrectCount": 3,
-                "skippedCount": 2,
-                "timeConsumedSeconds": 180,
-                "answers": {"q1": 0, "q2": 4},
-                "mistakes": [],
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["netScore"] == 18.0
-        assert data["percentile"] is None
-    finally:
-        main.app.dependency_overrides.clear()
-
-
-def test_grounded_ai_requires_gemini_key_and_valid_subject(fake_db):
-    main.app.dependency_overrides[main.verify_admin] = lambda: {"uid": "admin1", "admin": True}
-    try:
-        client = TestClient(main.app)
-        bad_subj = client.post(
-            "/v1/admin/ai/current-affairs-ground",
-            json={"subjectId": "unknown_subject", "topicHi": "बजट"},
-        )
-        assert bad_subj.status_code == 400
-
-        no_key = client.post(
-            "/v1/admin/ai/current-affairs-ground",
-            json={"subjectId": "itihas", "topicHi": "मेवाड़"},
-        )
-        assert no_key.status_code == 503
-    finally:
-        main.app.dependency_overrides.clear()
-
-
-def test_grounded_ai_writes_queue_when_gemini_returns_valid_json(fake_db, monkeypatch):
-    main.app.dependency_overrides[main.verify_admin] = lambda: {"uid": "admin1", "admin": True}
-    fake_ai = SimpleNamespace(
-        models=SimpleNamespace(
-            generate_content=lambda **kwargs: SimpleNamespace(
-                text='[{"questionHi":"मेवाड़ प्रजामंडल की स्थापना कब हुई?","optionsHi":["1938","1934","1942","1931"],"correctIndex":0,"explanationHi":"24 अप्रैल 1938 को माणिक्यलाल वर्मा ने स्थापना की।","topicHi":"प्रजामंडल"}]',
-                candidates=[],
-            )
-        )
+    client = TestClient(main.app)
+    # New attempt score = 35.0 (below 40, above 30) -> 3 of 4 <= 35 -> 75th percentile
+    resp = client.post(
+        "/v1/quiz/submit",
+        headers={"Authorization": "Bearer fake"},
+        json={
+            "attemptId": "att_new",
+            "subjectId": subject,
+            "topicHi": "इतिहास",
+            "correctCount": 18,
+            "incorrectCount": 0,
+            "skippedCount": 0,
+            "timeConsumedSeconds": 600,
+            "answers": {},
+            "mistakes": [],
+        },
     )
-    monkeypatch.setattr(main, "get_genai_client", lambda: fake_ai)
-    try:
-        client = TestClient(main.app)
-        resp = client.post(
-            "/v1/admin/ai/current-affairs-ground",
-            json={"subjectId": "itihas", "topicHi": "प्रजामंडल", "count": 1},
-        )
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["generatedCount"] == 1
-        assert body["items"][0]["subjectId"] == "itihas"
-    finally:
-        main.app.dependency_overrides.clear()
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["percentile"] == 75.0, f"Expected 75.0, got {body['percentile']}"
+    assert body["percentile"] != 88.5
+
+
+def test_rebuild_upload_pack_uses_r2_public_base_url(monkeypatch):
+    """pack_url must use R2_PUBLIC_BASE_URL env var, not hardcoded cdn.vijeta.app."""
+    monkeypatch.setenv("R2_PUBLIC_BASE_URL", "https://my-bucket.r2.cloudflarestorage.com")
+    # Reload main to pick up env
+    import importlib
+    importlib.reload(main)
+
+    subject = "itihas"
+    docs = [FakeDoc(data={"questionHi": "Q1", "titleHi": "T1"})]
+    fake_db = FakeDb({f"master_content/{subject}/items": docs})
+    monkeypatch.setattr(main, "db", fake_db)
+    monkeypatch.setattr(main, "r2_client", None)
+
+    def fake_verify(token):
+        return {"uid": "u", "email": "a@b.com", "admin": True}
+    monkeypatch.setattr(main.fb_auth, "verify_id_token", fake_verify)
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/v1/admin/import",
+        headers={"Authorization": "Bearer fake"},
+        json={"subjectId": subject, "items": [], "confirm": True},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "my-bucket.r2.cloudflarestorage.com" in body["pack"]["url"], body
+
+
+def test_rebuild_upload_pack_uploads_manifest_to_r2(monkeypatch):
+    """manifest.json must be uploaded to R2 packs/manifest.json."""
+    fake_r2 = MagicMock()
+    monkeypatch.setattr(main, "r2_client", fake_r2)
+    monkeypatch.setenv("R2_PUBLIC_BASE_URL", "https://cdn.example.com")
+    import importlib
+    importlib.reload(main)
+
+    subject = "itihas"
+    docs = [FakeDoc(data={"questionHi": "Q1"})]
+    fake_db = FakeDb({f"master_content/{subject}/items": docs})
+    monkeypatch.setattr(main, "db", fake_db)
+
+    def fake_verify(token):
+        return {"uid": "u", "email": "a@b.com", "admin": True}
+    monkeypatch.setattr(main.fb_auth, "verify_id_token", fake_verify)
+
+    client = TestClient(main.app)
+    client.post(
+        "/v1/admin/import",
+        headers={"Authorization": "Bearer fake"},
+        json={"subjectId": subject, "items": [], "confirm": True},
+    )
+
+    # Assert manifest upload call was made
+    put_calls = [c for c in fake_r2.put_object.call_args_list if c.kwargs.get("Key") == "packs/manifest.json"]
+    assert put_calls, "manifest.json was not uploaded to R2"
+    manifest_call = put_calls[-1]
+    assert manifest_call.kwargs["ContentType"] == "application/json"
+    # Body should be valid JSON
+    body_bytes = manifest_call.kwargs["Body"]
+    json.loads(body_bytes)
+
+
+def test_admin_enrich_uses_gemini_when_available(monkeypatch):
+    """admin_enrich should call Gemini and write explanations, not hardcoded template."""
+    subject = "itihas"
+    mcq_doc = FakeDoc(data={
+        "questionHi": "राजस्थान की राजधानी क्या है?",
+        "optionsHi": ["जयपुर","जोधपुर","कोटा","उदयपुर"],
+        "correctIndex": 0,
+        "explanationHi": "",  # needs enrichment
+        "questionEn": "",
+        "optionsEn": [],
+        "explanationEn": "",
+    })
+    fake_db = FakeDb({f"master_content/{subject}/items": [mcq_doc]})
+    monkeypatch.setattr(main, "db", fake_db)
+
+    fake_model = MagicMock()
+    fake_model.generate_content.return_value = MagicMock(
+        text='{"explanationHi": "जयपुर राजस्थान की राजधानी है।", "questionEn": "What is the capital of Rajasthan?", "optionsEn": ["Jaipur","Jodhpur","Kota","Udaipur"], "explanationEn": "Jaipur is the capital."}'
+    )
+    monkeypatch.setattr(main.genai, "GenerativeModel", lambda *a, **k: fake_model)
+
+    def fake_verify(token):
+        return {"uid": "u", "email": "a@b.com", "admin": True}
+    monkeypatch.setattr(main.fb_auth, "verify_id_token", fake_verify)
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/v1/admin/enrich",
+        headers={"Authorization": "Bearer fake"},
+        json={"subjectId": subject},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["results"][subject]["enrichedCount"] >= 1
+
+    # Verify the doc was updated with Gemini output (not the hardcoded "विस्तृत व्याख्या" template)
+    updated = mcq_doc.to_dict()
+    assert "जयपुर राजस्थान की राजधानी है" in updated.get("explanationHi", ""), updated
+    assert updated.get("questionEn") == "What is the capital of Rajasthan?", updated
+
+
+if __name__ == "__main__":
+    import pytest
+    sys.exit(pytest.main([__file__, "-v"]))

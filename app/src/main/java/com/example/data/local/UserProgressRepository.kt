@@ -56,19 +56,15 @@ class UserProgressRepository(
         setIndex: Int,
         mode: String,
         questionIds: List<String>,
-        durationSeconds: Int,
-        positiveMarksPerQ: Double = 2.0,
-        negativeMarksPerQ: Double = 2.0 / 3.0
+        durationSeconds: Int
     ): Result<QuizAttempt> = withContext(Dispatchers.IO) {
-        if (questionIds.isEmpty() || questionIds.size > 200) {
+        if (questionIds.isEmpty() || questionIds.size > 100) {
             return@withContext Result.failure(IllegalArgumentException("प्रश्नों की संख्या मान्य नहीं है।"))
         }
         val attemptId = "quiz_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val now = System.currentTimeMillis()
         val normSubject = Taxonomy.normalizeSubjectId(subjectId) ?: "samanya_gyan"
         val cleanTopic = topicHi.take(200).ifBlank { "मिश्रित अभ्यास" }
-        val safePos = positiveMarksPerQ.coerceIn(0.5, 10.0)
-        val safeNeg = negativeMarksPerQ.coerceIn(0.0, safePos)
 
         val entity = QuizAttemptEntity(
             id = attemptId,
@@ -84,11 +80,11 @@ class UserProgressRepository(
             remainingSeconds = durationSeconds.toLong(),
             durationSeconds = durationSeconds.toLong(),
             status = "IN_PROGRESS",
-            score = 0L,
-            netScore = 0.0,
-            maxScore = questionIds.size * safePos,
-            positiveMarks = safePos,
-            negativeMarks = safeNeg,
+            score = 0.0,
+            positiveMarks = 0.0,
+            negativeDeduction = 0.0,
+            maxScore = questionIds.size * 2.0,
+            markingScheme = "RPSC_2_NEG_2_3",
             correctCount = 0L,
             incorrectCount = 0L,
             skippedCount = 0L,
@@ -143,21 +139,15 @@ class UserProgressRepository(
         for (mcq in mcqs) {
             val chosen = answers[mcq.id]
             when {
-                chosen == null || chosen < 0 || chosen == 4 -> skipped++
+                chosen == null || chosen < 0 -> skipped++
                 chosen == mcq.correctIndex -> correct++
-                chosen in 0..3 -> incorrect++
-                else -> skipped++
+                else -> incorrect++
             }
         }
-        val posPerQ = (existingLocal?.positiveMarks ?: attempt.positiveMarks).coerceIn(0.5, 10.0)
-        val negPerQ = (existingLocal?.negativeMarks ?: attempt.negativeMarks).coerceIn(0.0, posPerQ)
-        val positiveMarks = correct * posPerQ
-        val negativeDeduction = incorrect * negPerQ
-        val netScore = positiveMarks - negativeDeduction
-        val maxMarks = (existingLocal?.maxScore?.takeIf { it > 0.0 })
-            ?: (attempt.maxScore.takeIf { it > 0.0 })
-            ?: (mcqs.size * posPerQ)
-        val scaledScore = (netScore.coerceAtLeast(0.0) * 100.0).toLong()
+        val positiveMarks = correct * 2.0
+        val negativeDeduction = incorrect * (2.0 / 3.0)
+        val netScore = (positiveMarks - negativeDeduction).coerceAtLeast(0.0)
+        val maxScore = mcqs.size * 2.0
 
         val consumed = (attempt.durationSeconds - remainingSeconds.toLong()).coerceIn(0L, attempt.durationSeconds)
         val answersLong = answers.mapValues { it.value.toLong() }
@@ -178,11 +168,11 @@ class UserProgressRepository(
             remainingSeconds = remainingSeconds.coerceAtLeast(0).toLong(),
             durationSeconds = attempt.durationSeconds,
             status = "COMPLETED",
-            score = scaledScore,
-            netScore = netScore,
-            maxScore = maxMarks,
-            positiveMarks = posPerQ,
-            negativeMarks = negPerQ,
+            score = netScore,
+            positiveMarks = positiveMarks,
+            negativeDeduction = negativeDeduction,
+            maxScore = maxScore,
+            markingScheme = "RPSC_2_NEG_2_3",
             correctCount = correct.toLong(),
             incorrectCount = incorrect.toLong(),
             skippedCount = skipped.toLong(),
@@ -202,7 +192,6 @@ class UserProgressRepository(
         val updatedMistakes = mutableListOf<MistakeRecordEntity>()
         for (mcq in candidateMcqs) {
             val chosen = answers[mcq.id] ?: continue
-            if (chosen !in 0..3) continue
             val remoteDocId = sanitizeDocId(mcq.id)
             val key = scopedKey(userId, remoteDocId)
             val prev = existingMistakes[key]
@@ -283,17 +272,12 @@ class UserProgressRepository(
         subjectId: String,
         topicHi: String,
         titlePreview: String,
-        currentlyBookmarked: Boolean,
-        folderName: String = "रिवीजन"
+        currentlyBookmarked: Boolean
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         val remoteId = "${itemType}_${sanitizeDocId(itemId)}".take(120)
         val key = scopedKey(userId, remoteId)
         val now = System.currentTimeMillis()
         val nextSaved = !currentlyBookmarked
-        val existing = bookmarkDao.getById(key)
-        val resolvedFolder = folderName.trim().take(60).ifBlank {
-            existing?.folderName?.ifBlank { "रिवीजन" } ?: "रिवीजन"
-        }
 
         val entity = BookmarkEntity(
             id = key,
@@ -306,8 +290,7 @@ class UserProgressRepository(
             titlePreview = titlePreview.take(280).ifBlank { itemId },
             createdAtMs = now,
             isDeleted = !nextSaved,
-            syncStatus = SyncStatus.PENDING,
-            folderName = resolvedFolder
+            syncStatus = SyncStatus.PENDING
         )
         bookmarkDao.upsert(entity)
 
@@ -322,30 +305,6 @@ class UserProgressRepository(
             }
         }
         Result.success(nextSaved)
-    }
-
-    suspend fun updateBookmarkFolder(
-        userId: String,
-        itemType: String,
-        itemId: String,
-        folderName: String
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val remoteId = "${itemType}_${sanitizeDocId(itemId)}".take(120)
-        val key = scopedKey(userId, remoteId)
-        val cleanFolder = folderName.trim().take(60).ifBlank { "रिवीजन" }
-        val existing = bookmarkDao.getById(key) ?: return@withContext Result.failure(
-            IllegalStateException("बुकमार्क नहीं मिला।")
-        )
-        val updated = existing.copy(folderName = cleanFolder, syncStatus = SyncStatus.PENDING)
-        bookmarkDao.upsert(updated)
-        if (canSyncToCloud(userId)) {
-            runCatching {
-                firestoreRepo.syncBookmarksBatch(userId, listOf(updated)).onSuccess { synced ->
-                    if (synced.isNotEmpty()) bookmarkDao.markSynced(synced)
-                }
-            }
-        }
-        Result.success(Unit)
     }
 
     suspend fun recordFlashcardReview(
@@ -506,16 +465,6 @@ class UserProgressRepository(
                     .filter { it.id !in pendingReviewIds }
                 if (toUpsert.isNotEmpty()) flashcardReviewDao.upsertAll(toUpsert)
             }
-        }
-    }
-
-    suspend fun clearUserProgressLocal(userId: String) = withContext(Dispatchers.IO) {
-        if (userId.isBlank()) return@withContext
-        db.withTransaction {
-            quizAttemptDao.deleteAllForUser(userId)
-            mistakeRecordDao.deleteAllForUser(userId)
-            bookmarkDao.deleteAllForUser(userId)
-            flashcardReviewDao.deleteAllForUser(userId)
         }
     }
 
